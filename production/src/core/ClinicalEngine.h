@@ -3,6 +3,7 @@
 #include "ClinicalTypes.h"
 #include "HybridSearchIndex.h"
 #include <QAbstractListModel>
+#include <QJsonObject>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -54,6 +55,7 @@ class ClinicalEngine : public QAbstractListModel {
     Q_PROPERTY(int charCount READ charCount NOTIFY narrativeChanged)
     Q_PROPERTY(QString lastToggleId READ lastToggleId NOTIFY itemToggled)
     Q_PROPERTY(double lastSearchLatencyMs READ lastSearchLatencyMs NOTIFY searchResultsChanged)
+    Q_PROPERTY(QString autocompleteGhost READ autocompleteGhost NOTIFY autocompleteGhostChanged)
 
 public:
     enum Roles {
@@ -66,7 +68,10 @@ public:
         ShortModalityRole,
         SeverityRole,
         ScoreRole,
-        IsSelectedRole
+        IsSelectedRole,
+        IsCustomRole,
+        IsEditedRole,
+        UsageCountRole
     };
 
     explicit ClinicalEngine(QObject* parent = nullptr);
@@ -129,6 +134,7 @@ public:
     double lastSearchLatencyMs() const { return m_lastSearchLatencyMs; }
 
     int totalCorpusCount() const;
+    QString autocompleteGhost() const { return m_autocompleteGhost; }
 
     Q_INVOKABLE void toggleItemById(const QString& id);
     Q_INVOKABLE void removeItemById(const QString& id);
@@ -140,6 +146,13 @@ public:
     Q_INVOKABLE void nextSheetPage();
     Q_INVOKABLE void prevSheetPage();
     Q_INVOKABLE void advanceToRecommendedSection();
+
+    Q_INVOKABLE bool duplicateCard(const QString& sourceId, const QString& title, const QString& description, const QString& modality = QString(), const QString& category = QString());
+    Q_INVOKABLE bool editCard(const QString& cardId, const QString& title, const QString& description, const QString& modality = QString(), const QString& category = QString());
+    Q_INVOKABLE bool deleteCard(const QString& cardId);
+    Q_INVOKABLE QVariantMap getCardDetails(const QString& cardId) const;
+    Q_INVOKABLE void incrementCardUsage(const QString& cardId);
+    Q_INVOKABLE void acceptAutocompleteGhost();
 
 signals:
     void dataLoadedChanged();
@@ -154,6 +167,7 @@ signals:
     void itemToggled(const QString& id, bool added);
     void clipboardCopied();
     void fileSaved(const QString& path);
+    void autocompleteGhostChanged();
 
 private:
     void executeSearch();
@@ -161,6 +175,10 @@ private:
     void saveDraftState() const;
     void loadDraftState();
     const ClinicalRecord* findRecordById(const QString& id) const;
+
+    void loadUserVault();
+    void saveUserVault() const;
+    void applyCustomAndOverrides(int sectionIdx);
 
     std::array<std::vector<ClinicalRecord>, 4> m_banks;
     std::array<HybridSearchIndex, 4> m_indices;
@@ -181,6 +199,12 @@ private:
     QString m_narrativeText;
     bool m_isManualEdit = false;
     QString m_lastToggleId;
+
+    QHash<QString, QJsonObject> m_cardOverrides;
+    std::vector<ClinicalRecord> m_customCards;
+    QHash<QString, int> m_cardUsage;
+    QHash<QString, int> m_modalityUsage;
+    QString m_autocompleteGhost;
 };
 
 } // namespace ClinicalCore

@@ -27,6 +27,8 @@ TherapistDocumentationTool.zip
 
 # Production build artifacts
 production/build/
+production/staging/
+docs/preview/
 
 # Editor directories and files
 .vscode/*

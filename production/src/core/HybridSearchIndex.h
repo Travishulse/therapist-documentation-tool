@@ -8,6 +8,11 @@
 
 namespace ClinicalCore {
 
+struct UsageContext {
+    const QHash<QString, int>* cardUsage = nullptr;
+    const QHash<QString, int>* modalityUsage = nullptr;
+};
+
 class HybridSearchIndex {
 public:
     HybridSearchIndex() = default;
@@ -19,9 +24,11 @@ public:
         const QString& modalityFilter,
         const QString& mode,
         int limit,
-        ModalityHint* outHint = nullptr) const;
+        ModalityHint* outHint = nullptr,
+        const UsageContext* usage = nullptr) const;
 
     ModalityHint classifyModality(const QString& query) const;
+    QString findPredictiveCompletion(const QString& prefix, const QString& modalityFilter) const;
 
 private:
     struct Posting {
@@ -32,6 +39,7 @@ private:
     struct TermMatch {
         QString term;
         bool isPrefix = false;
+        bool isSynonym = false;
     };
 
     static QStringList tokenizeLexical(const QString& text);
@@ -41,12 +49,14 @@ private:
     std::vector<RankedMatch> searchLexical(
         const QString& query,
         const QString& modalityFilter,
-        int limit) const;
+        int limit,
+        const UsageContext* usage = nullptr) const;
 
     std::vector<RankedMatch> searchSemantic(
         const QString& query,
         const QString& modalityFilter,
-        int limit) const;
+        int limit,
+        const UsageContext* usage = nullptr) const;
 
     const std::vector<ClinicalRecord>* m_records = nullptr;
     QHash<QString, std::vector<Posting>> m_invertedIndex;

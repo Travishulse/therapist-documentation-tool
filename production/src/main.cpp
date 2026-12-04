@@ -1,6 +1,7 @@
 #include "core/ClinicalEngine.h"
 #include "core/SessionCadenceTracker.h"
 #include "core/UpdateChecker.h"
+#include "core/WindowCompositionController.h"
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
@@ -23,6 +24,7 @@ int main(int argc, char *argv[])
     ClinicalCore::ClinicalEngine clinicalEngine;
     ClinicalCore::SessionCadenceTracker cadenceTracker;
     ClinicalCore::UpdateChecker updateChecker(app.applicationVersion());
+    ClinicalCore::WindowCompositionController compositionController;
 
     const QStringList args = app.arguments();
     const bool smokeTestMode = args.contains(QStringLiteral("--smoke-test"));
@@ -31,6 +33,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("clinicalEngine"), &clinicalEngine);
     engine.rootContext()->setContextProperty(QStringLiteral("cadenceTracker"), &cadenceTracker);
     engine.rootContext()->setContextProperty(QStringLiteral("updateChecker"), &updateChecker);
+    engine.rootContext()->setContextProperty(QStringLiteral("compositionController"), &compositionController);
 
     QObject::connect(
         &engine,

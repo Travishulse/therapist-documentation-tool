@@ -163,10 +163,33 @@ private slots:
         QVERIFY(std::abs(engine.endowedProgress() - 1.0) < 0.001);
 
         const QString note = engine.conjoinedNarrative();
-        QVERIFY(note.contains(QStringLiteral("INTERVENTIONS USED:")));
-        QVERIFY(note.contains(QStringLiteral("ADDITIONAL RISK FACTORS:")));
-        QVERIFY(note.contains(QStringLiteral("ADDITIONAL INFORMATION & PLAN:")));
+        // Verify headers are stripped per user requirements
+        QVERIFY(!note.contains(QStringLiteral("INTERVENTIONS USED:")));
+        QVERIFY(!note.contains(QStringLiteral("ADDITIONAL RISK FACTORS:")));
+        QVERIFY(!note.contains(QStringLiteral("ADDITIONAL INFORMATION & PLAN:")));
+        // Multi-item section (3 interventions) contains bullet points
+        QVERIFY(note.contains(QStringLiteral("• ")));
         QVERIFY(engine.wordCount() > 25);
+
+        // Verify synonym search: searching "parent" finds caregiver records
+        engine.setActiveSection(2); // Safety section
+        engine.setQuery(QStringLiteral("parent"));
+        QVERIFY(engine.resultCount() > 0);
+        QVERIFY(engine.topMatchTitle().contains(QStringLiteral("Caregiver"), Qt::CaseInsensitive));
+
+        // Verify card duplication
+        const int preDupCount = engine.resultCount();
+        const QString origId = engine.topMatchId();
+        QVERIFY(engine.duplicateCard(origId, QStringLiteral("Custom Caregiver Support"), QStringLiteral("Custom note text.")));
+        engine.setQuery(QStringLiteral("Custom Caregiver"));
+        QVERIFY(engine.resultCount() > 0);
+        QCOMPARE(engine.topMatchTitle(), QStringLiteral("Custom Caregiver Support"));
+
+        // Verify card editing in place
+        QVERIFY(engine.editCard(origId, QStringLiteral("Edited Caregiver Title"), QStringLiteral("Updated description")));
+        engine.setQuery(QStringLiteral("Edited Caregiver"));
+        QVERIFY(engine.resultCount() > 0);
+        QCOMPARE(engine.topMatchTitle(), QStringLiteral("Edited Caregiver Title"));
     }
 
     void testCadenceAndTopRightLightingPalette() {
@@ -218,13 +241,24 @@ private slots:
 
         for (int state = 0; state <= 3; ++state) {
             win->setProperty("widgetState", state);
+            const QVariantList dims = win->property("stateDimensions").toList();
+            if (state >= 0 && state < dims.size()) {
+                const QVariantMap d = dims.at(state).toMap();
+                const int targetW = qRound(d.value(QStringLiteral("w"), win->width()).toReal());
+                const int targetH = qRound(d.value(QStringLiteral("h"), win->height()).toReal());
+                if (targetW > 0 && targetH > 0) {
+                    win->setWidth(targetW);
+                    win->setHeight(targetH);
+                    win->resize(targetW, targetH);
+                }
+            }
             if (state == 1) {
                 clinicalEngine.setActiveSection(1);
                 clinicalEngine.setQuery(QStringLiteral("cognitive"));
             } else {
                 clinicalEngine.setQuery(QString());
             }
-            QTest::qWait(420);
+            QTest::qWait(450);
 
             QStringList violations;
             verifyNoTextOverflowInSubtree(win->contentItem(), violations);
@@ -244,6 +278,33 @@ private slots:
                 QDir().mkpath(captureDir);
                 const QImage img = win->grabWindow();
                 img.save(captureDir + QStringLiteral("/state_%1.png").arg(state));
+            }
+        }
+
+        if (!captureDir.isEmpty()) {
+            const QVariantList dims = win->property("stateDimensions").toList();
+            win->setProperty("widgetState", 3);
+            if (dims.size() > 3) {
+                const QVariantMap d = dims.at(3).toMap();
+                const int targetW = qRound(d.value(QStringLiteral("w"), 920).toReal());
+                const int targetH = qRound(d.value(QStringLiteral("h"), 620).toReal());
+                win->setWidth(targetW);
+                win->setHeight(targetH);
+                win->resize(targetW, targetH);
+            }
+            const QList<QPair<QString, double>> horizons = {
+                {QStringLiteral("morning"), 0.15},
+                {QStringLiteral("day"), 0.50},
+                {QStringLiteral("evening"), 0.85}
+            };
+            for (int suiteIdx = 0; suiteIdx < 10; ++suiteIdx) {
+                cadenceTracker.setActiveSuiteIndex(suiteIdx);
+                for (const auto& h : horizons) {
+                    cadenceTracker.setSessionHorizon(h.second);
+                    QTest::qWait(80);
+                    const QImage img = win->grabWindow();
+                    img.save(captureDir + QStringLiteral("/suite_%1_%2.png").arg(suiteIdx).arg(h.first));
+                }
             }
         }
     }

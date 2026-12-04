@@ -23,6 +23,9 @@ struct ClinicalRecord {
     QString description;
     QString fullText;
     QString severity;
+    bool isCustom = false;
+    bool isEdited = false;
+    int usageCount = 0;
 };
 
 struct RankedMatch {

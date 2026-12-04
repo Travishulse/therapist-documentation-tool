@@ -45,6 +45,7 @@ class SessionCadenceTracker : public QObject {
     Q_PROPERTY(QColor accentColor READ accentColor NOTIFY paletteChanged)
     Q_PROPERTY(QColor textPrimaryColor READ textPrimaryColor NOTIFY paletteChanged)
     Q_PROPERTY(QColor textSecondaryColor READ textSecondaryColor NOTIFY paletteChanged)
+    Q_PROPERTY(bool isDarkPhase READ isDarkPhase NOTIFY paletteChanged)
 
     // Sun Position & Lighting Properties
     Q_PROPERTY(double sunAngleDeg READ sunAngleDeg NOTIFY lightingUpdated)
@@ -86,6 +87,7 @@ public:
     QColor accentColor() const;
     QColor textPrimaryColor() const;
     QColor textSecondaryColor() const;
+    bool isDarkPhase() const;
 
     double sunAngleDeg() const { return m_sunAngleDeg; }
     double sunIntensity() const { return m_sunIntensity; }

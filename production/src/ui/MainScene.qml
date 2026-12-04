@@ -11,51 +11,171 @@ Window {
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Window
     color: "transparent"
 
-    property int widgetState: 2
+    property int widgetState: 0
+    property int previousWidgetState: 0
+    property bool inSuctionTransition: false
+    property real suctionProgress: 0.0
+    property real contentSquishX: 1.0
+    property real contentSquishY: 1.0
+    property real contentSuctionOpacity: 1.0
+
     property bool customDockedPosition: false
-    property real dockedX: Screen.width - 600
-    property real dockedY: 40
+    property bool isResizing: false
+    property real stripUserWidth: 640
+    property real sheetUserWidth: 920
+    property real sheetUserHeight: 620
 
     readonly property real screenW: Screen.width
     readonly property real screenH: Screen.height
 
+    property real anchorRightX: Math.max(100, Screen.width - 40)
+    property real anchorTopY: 40
+
     readonly property var stateDimensions: [
         { w: 88,  h: 88 },
-        { w: 600, h: (companionWindow.widgetState === 1 && stripSearchInput.text.trim().length > 0 && clinicalEngine.resultCount > 0) ? 172 : 82 },
-        { w: 900, h: 600 },
+        { w: Math.max(480, Math.min(screenW - 20, stripUserWidth)), h: (companionWindow.widgetState === 1 && stripSearchInput.text.trim().length > 0 && clinicalEngine.resultCount > 0) ? 172 : 82 },
+        { w: Math.max(720, Math.min(screenW - 20, sheetUserWidth)), h: Math.max(480, Math.min(screenH - 20, sheetUserHeight)) },
         { w: Math.round(screenW * 0.84), h: Math.round(screenH * 0.84) }
     ]
 
-    property real targetWidth: stateDimensions[widgetState].w
-    property real targetHeight: stateDimensions[widgetState].h
-    property real targetX: {
-        if (widgetState === 3) {
-            return Math.round((screenW - targetWidth) / 2)
+    property real currentW: stateDimensions[0].w
+    property real currentH: stateDimensions[0].h
+
+    // State transition dispatcher
+    signal transitionRequested(int newState)
+    onTransitionRequested: (newState) => {
+        if (newState === widgetState) return
+        cadenceTracker.recordUserActivity()
+
+        let isCollapsing = newState < widgetState
+        previousWidgetState = widgetState
+
+        if (isCollapsing) {
+            transitionAnim.stop()
+            collapseAnim.restart()
+        } else {
+            collapseAnim.stop()
+            expandAnim.restart()
         }
-        if (customDockedPosition) {
-            return Math.max(8, Math.min(screenW - targetWidth - 8, dockedX))
-        }
-        return Math.round(screenW - targetWidth - 28)
-    }
-    property real targetY: {
-        if (widgetState === 3) {
-            return Math.round((screenH - targetHeight) / 2)
-        }
-        if (customDockedPosition) {
-            return Math.max(8, Math.min(screenH - targetHeight - 8, dockedY))
-        }
-        return 40
+        companionWindow.widgetState = newState
     }
 
-    x: targetX
-    y: targetY
-    width: targetWidth
-    height: targetHeight
+    SequentialAnimation {
+        id: expandAnim
+        alwaysRunToEnd: true
 
-    Behavior on width  { NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
-    Behavior on height { NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
-    Behavior on x      { NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
-    Behavior on y      { NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
+        // Expansion Sequence:
+        // Dot (0) -> Line (1): Expands width leftward while height stays thin.
+        // Line (1) -> 3x3 (2): Expands height downward first, then width leftward.
+        ScriptAction {
+            script: {
+                companionWindow.inSuctionTransition = false
+                companionWindow.contentSuctionOpacity = 1.0
+            }
+        }
+
+        // Phase 1: Downward height expansion (if transitioning to 2 or 3)
+        NumberAnimation {
+            target: companionWindow
+            property: "currentH"
+            to: companionWindow.stateDimensions[companionWindow.widgetState].h
+            duration: 260
+            easing.type: Easing.OutCubic
+        }
+
+        // Phase 2: Leftward width expansion
+        NumberAnimation {
+            target: companionWindow
+            property: "currentW"
+            to: companionWindow.stateDimensions[companionWindow.widgetState].w
+            duration: 320
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    SequentialAnimation {
+        id: collapseAnim
+        alwaysRunToEnd: true
+
+        // Collapse Sequence: Reverse of expansion!
+        // 3x3 (2) -> Line (1): Width contracts rightward first, then height contracts upward.
+        // Line (1) -> Dot (0): Width contracts rightward into the dot.
+        ScriptAction {
+            script: {
+                companionWindow.inSuctionTransition = true
+                companionWindow.contentSuctionOpacity = 1.0
+            }
+        }
+
+        // Pre-squish / push anticipation
+        ParallelAnimation {
+            NumberAnimation {
+                target: companionWindow
+                property: "contentSquishX"
+                from: 1.0; to: 1.03; duration: 70; easing.type: Easing.OutQuad
+            }
+            NumberAnimation {
+                target: companionWindow
+                property: "contentSquishY"
+                from: 1.0; to: 0.97; duration: 70; easing.type: Easing.OutQuad
+            }
+        }
+
+        // Phase 1: Width collapses rightward into top-right anchor
+        ParallelAnimation {
+            NumberAnimation {
+                target: companionWindow
+                property: "currentW"
+                to: companionWindow.stateDimensions[companionWindow.widgetState].w
+                duration: 280
+                easing.type: Easing.InCubic
+            }
+            NumberAnimation {
+                target: companionWindow
+                property: "contentSuctionOpacity"
+                from: 1.0; to: 0.2; duration: 240; easing.type: Easing.InQuad
+            }
+        }
+
+        // Phase 2: Height collapses upward into top-right anchor
+        NumberAnimation {
+            target: companionWindow
+            property: "currentH"
+            to: companionWindow.stateDimensions[companionWindow.widgetState].h
+            duration: 240
+            easing.type: Easing.InCubic
+        }
+
+        ScriptAction {
+            script: {
+                companionWindow.inSuctionTransition = false
+                companionWindow.contentSquishX = 1.0
+                companionWindow.contentSquishY = 1.0
+                companionWindow.contentSuctionOpacity = 1.0
+            }
+        }
+    }
+
+    // Geometry is anchored to top-right:
+    // x = anchorRightX - width
+    // y = anchorTopY
+    x: Math.max(10, Math.min(screenW - currentW - 10, anchorRightX - currentW))
+    y: Math.max(10, Math.min(screenH - currentH - 10, anchorTopY))
+    width: currentW
+    height: currentH
+
+    onXChanged: {
+        if (!isResizing && !expandAnim.running && !collapseAnim.running) {
+            anchorRightX = x + width
+            customDockedPosition = true
+        }
+    }
+    onYChanged: {
+        if (!isResizing && !expandAnim.running && !collapseAnim.running) {
+            anchorTopY = y
+            customDockedPosition = true
+        }
+    }
 
     property real reEntryWave: 0.0
     property bool copiedBannerActive: false
@@ -64,6 +184,9 @@ Window {
     property real cardSettleScale: 1.0
 
     Component.onCompleted: {
+        if (typeof compositionController !== "undefined") {
+            compositionController.attachToWindow(companionWindow)
+        }
         cadenceTracker.windowReEntered.connect(() => {
             reEntryAnim.restart()
         })
@@ -141,9 +264,9 @@ Window {
     component ContainedBadge : Rectangle {
         id: badgeRoot
         property string textValue: ""
-        property color textColor: cadenceTracker.specularRimColor
-        property color fillColor: "#18222e"
-        property color strokeColor: "#334155"
+        property color textColor: cadenceTracker.isDarkPhase ? cadenceTracker.specularRimColor : Qt.darker(cadenceTracker.accentColor, 1.4)
+        property color fillColor: cadenceTracker.isDarkPhase ? "#18222e" : Qt.rgba(cadenceTracker.accentColor.r, cadenceTracker.accentColor.g, cadenceTracker.accentColor.b, 0.12)
+        property color strokeColor: cadenceTracker.isDarkPhase ? "#334155" : Qt.rgba(cadenceTracker.accentColor.r, cadenceTracker.accentColor.g, cadenceTracker.accentColor.b, 0.30)
         property int pixelSize: 9
         property bool boldText: true
         property real maxBadgeWidth: 160
@@ -393,56 +516,15 @@ Window {
         color: "#6802060d"
     }
 
-    Shape {
-        id: surfaceRimShape
+    Rectangle {
+        id: surfaceRim
         anchors.fill: mainSurface
-        anchors.margins: -1.5
-        layer.enabled: true
-        layer.samples: 4
-        readonly property real cornerR: Math.max(1, mainSurface.radius + 1.5)
-
-        ShapePath {
-            strokeColor: "transparent"
-            strokeWidth: 0
-            fillGradient: LinearGradient {
-                x1: surfaceRimShape.width
-                y1: 0
-                x2: 0
-                y2: surfaceRimShape.height
-                GradientStop {
-                    position: 0.0
-                    color: companionWindow.reEntryWave > 0.15
-                           ? "#93c5fd"
-                           : cadenceTracker.topRightHighlightColor
-                }
-                GradientStop {
-                    position: 0.32
-                    color: companionWindow.reEntryWave > 0.15
-                           ? "#60a5fa"
-                           : (cadenceTracker.peripheralCueActive
-                              ? Qt.lighter(cadenceTracker.specularRimColor, 1.0 + 0.25 * cadenceTracker.peripheralLuminance)
-                              : cadenceTracker.specularRimColor)
-                }
-                GradientStop {
-                    position: 0.65
-                    color: cadenceTracker.windowActive ? "#334357" : "#24303e"
-                }
-                GradientStop {
-                    position: 1.0
-                    color: cadenceTracker.occludedRimColor
-                }
-            }
-            startX: surfaceRimShape.cornerR
-            startY: 0
-            PathLine { x: Math.max(surfaceRimShape.cornerR, surfaceRimShape.width - surfaceRimShape.cornerR); y: 0 }
-            PathArc { x: surfaceRimShape.width; y: surfaceRimShape.cornerR; radiusX: surfaceRimShape.cornerR; radiusY: surfaceRimShape.cornerR; direction: PathArc.Clockwise }
-            PathLine { x: surfaceRimShape.width; y: Math.max(surfaceRimShape.cornerR, surfaceRimShape.height - surfaceRimShape.cornerR) }
-            PathArc { x: Math.max(surfaceRimShape.cornerR, surfaceRimShape.width - surfaceRimShape.cornerR); y: surfaceRimShape.height; radiusX: surfaceRimShape.cornerR; radiusY: surfaceRimShape.cornerR; direction: PathArc.Clockwise }
-            PathLine { x: surfaceRimShape.cornerR; y: surfaceRimShape.height }
-            PathArc { x: 0; y: Math.max(surfaceRimShape.cornerR, surfaceRimShape.height - surfaceRimShape.cornerR); radiusX: surfaceRimShape.cornerR; radiusY: surfaceRimShape.cornerR; direction: PathArc.Clockwise }
-            PathLine { x: 0; y: surfaceRimShape.cornerR }
-            PathArc { x: surfaceRimShape.cornerR; y: 0; radiusX: surfaceRimShape.cornerR; radiusY: surfaceRimShape.cornerR; direction: PathArc.Clockwise }
-        }
+        anchors.margins: -1.2
+        radius: mainSurface.radius + 1.2
+        color: "transparent"
+        border.width: 1.2
+        border.color: cadenceTracker.specularRimColor
+        z: -1
     }
 
     Rectangle {
@@ -450,44 +532,29 @@ Window {
         anchors.fill: parent
         anchors.leftMargin: 14
         anchors.rightMargin: 6
-        anchors.topMargin: 6 + (companionWindow.widgetState <= 1 ? cadenceTracker.peripheralOffsetY : 0)
-        anchors.bottomMargin: 14 - (companionWindow.widgetState <= 1 ? cadenceTracker.peripheralOffsetY : 0)
+        anchors.topMargin: 6
+        anchors.bottomMargin: 14
 
-        radius: companionWindow.widgetState === 0 ? 34 : (companionWindow.widgetState === 1 ? 26 : 18)
+        transformOrigin: Item.TopRight
+        scale: companionWindow.inSuctionTransition ? companionWindow.contentSquishX : 1.0
+
+        radius: companionWindow.widgetState === 0 ? 34 : 18
         color: cadenceTracker.surfaceColor
         border.width: 0
         clip: true
 
-        Behavior on radius { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+        Behavior on radius { NumberAnimation { duration: 440; easing.type: Easing.InOutCubic } }
         Behavior on color { ColorAnimation { duration: 400 } }
 
-        Shape {
+        Rectangle {
             anchors.fill: parent
-            layer.enabled: true
-            layer.samples: 4
-
-            ShapePath {
-                strokeColor: "transparent"
-                strokeWidth: 0
-                fillGradient: LinearGradient {
-                    x1: mainSurface.width
-                    y1: 0
-                    x2: mainSurface.width * 0.28
-                    y2: mainSurface.height * 0.72
-                    GradientStop { position: 0.0; color: cadenceTracker.keyLightTint }
-                    GradientStop { position: 0.45; color: "#08ffffff" }
-                    GradientStop { position: 1.0; color: "transparent" }
-                }
-                startX: mainSurface.radius
-                startY: 0
-                PathLine { x: Math.max(mainSurface.radius, mainSurface.width - mainSurface.radius); y: 0 }
-                PathArc { x: mainSurface.width; y: mainSurface.radius; radiusX: mainSurface.radius; radiusY: mainSurface.radius; direction: PathArc.Clockwise }
-                PathLine { x: mainSurface.width; y: Math.max(mainSurface.radius, mainSurface.height - mainSurface.radius) }
-                PathArc { x: Math.max(mainSurface.radius, mainSurface.width - mainSurface.radius); y: mainSurface.height; radiusX: mainSurface.radius; radiusY: mainSurface.radius; direction: PathArc.Clockwise }
-                PathLine { x: mainSurface.radius; y: mainSurface.height }
-                PathArc { x: 0; y: Math.max(mainSurface.radius, mainSurface.height - mainSurface.radius); radiusX: mainSurface.radius; radiusY: mainSurface.radius; direction: PathArc.Clockwise }
-                PathLine { x: 0; y: mainSurface.radius }
-                PathArc { x: mainSurface.radius; y: 0; radiusX: mainSurface.radius; radiusY: mainSurface.radius; direction: PathArc.Clockwise }
+            radius: parent.radius
+            color: "transparent"
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: "transparent" }
+                GradientStop { position: 0.65; color: "#05ffffff" }
+                GradientStop { position: 1.0; color: cadenceTracker.keyLightTint }
             }
         }
 
@@ -607,18 +674,44 @@ Window {
                     text: clinicalEngine.totalSelectedCount > 0 ? String(clinicalEngine.totalSelectedCount) : "✦"
                     font.pixelSize: clinicalEngine.totalSelectedCount > 0 ? 14 : 17
                     font.bold: true
-                    color: "#f8fafc"
+                    color: cadenceTracker.textPrimaryColor
                 }
             }
 
             MouseArea {
+                id: puckDragArea
                 anchors.fill: parent
-                anchors.margins: 10
                 hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
+                cursorShape: Qt.SizeAllCursor
+
+                property real pressGlobalX: 0
+                property real pressGlobalY: 0
+                property bool dragTriggered: false
+
+                onPressed: (mouse) => {
+                    let g = mapToGlobal(mouse.x, mouse.y)
+                    pressGlobalX = g.x
+                    pressGlobalY = g.y
+                    dragTriggered = false
+                }
+
+                onPositionChanged: (mouse) => {
+                    if (!dragTriggered && pressed) {
+                        let g = mapToGlobal(mouse.x, mouse.y)
+                        let dx = Math.abs(g.x - pressGlobalX)
+                        let dy = Math.abs(g.y - pressGlobalY)
+                        if (dx > 4 || dy > 4) {
+                            dragTriggered = true
+                            companionWindow.customDockedPosition = true
+                            companionWindow.startSystemMove()
+                        }
+                    }
+                }
+
                 onClicked: {
-                    cadenceTracker.recordUserActivity()
-                    companionWindow.widgetState = 1
+                    if (!dragTriggered) {
+                        companionWindow.transitionRequested(1)
+                    }
                 }
             }
         }
@@ -627,7 +720,7 @@ Window {
         Item {
             id: stripContainer
             anchors.fill: parent
-            anchors.margins: 10
+            anchors.margins: 12
             visible: companionWindow.widgetState === 1
 
             ColumnLayout {
@@ -636,32 +729,8 @@ Window {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 42
-                    spacing: 8
-
-                    DirectionalCard {
-                        Layout.preferredWidth: 34
-                        Layout.preferredHeight: 34
-                        cardRadius: 17
-                        shadowStrength: 0.65
-
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 7
-                            height: 7
-                            radius: 3.5
-                            color: "#93c5fd"
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                cadenceTracker.recordUserActivity()
-                                companionWindow.widgetState = 0
-                            }
-                        }
-                    }
+                    Layout.preferredHeight: 34
+                    spacing: 6
 
                     Row {
                         spacing: 4
@@ -696,17 +765,17 @@ Window {
 
                     Rectangle {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 36
-                        radius: 18
-                        color: "#131b23"
-                        border.color: stripSearchInput.cursorVisible ? cadenceTracker.specularRimColor : "#2d3c4e"
+                        Layout.preferredHeight: 34
+                        radius: 17
+                        color: cadenceTracker.isDarkPhase ? "#131b23" : Qt.rgba(1, 1, 1, 0.72)
+                        border.color: stripSearchInput.cursorVisible ? cadenceTracker.specularRimColor : (cadenceTracker.isDarkPhase ? "#2d3c4e" : Qt.rgba(0, 0, 0, 0.16))
                         border.width: stripSearchInput.cursorVisible ? 1.5 : 1
                         clip: true
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: 14
-                            anchors.rightMargin: 10
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 8
                             spacing: 6
 
                             TextInput {
@@ -714,7 +783,7 @@ Window {
                                 Layout.fillWidth: true
                                 verticalAlignment: TextInput.AlignVCenter
                                 font.pixelSize: 13
-                                color: "#f1f5f9"
+                                color: cadenceTracker.textPrimaryColor
                                 selectByMouse: true
                                 clip: true
                                 text: clinicalEngine.query
@@ -728,11 +797,31 @@ Window {
                                     companionWindow.widgetState = 2
                                 }
 
+                                Keys.onPressed: (event) => {
+                                    if ((event.key === Qt.Key_Tab || event.key === Qt.Key_Right) &&
+                                        clinicalEngine.autocompleteGhost.length > text.length &&
+                                        cursorPosition === text.length) {
+                                        clinicalEngine.acceptAutocompleteGhost()
+                                        event.accepted = true
+                                    }
+                                }
+
+                                Text {
+                                    anchors.fill: parent
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: clinicalEngine.autocompleteGhost
+                                    color: cadenceTracker.isDarkPhase ? "#4a5a6a" : "#94a3b8"
+                                    font.pixelSize: stripSearchInput.font.pixelSize
+                                    visible: stripSearchInput.text.length > 0 &&
+                                             clinicalEngine.autocompleteGhost.length > stripSearchInput.text.length &&
+                                             clinicalEngine.autocompleteGhost.toLowerCase().startsWith(stripSearchInput.text.toLowerCase())
+                                }
+
                                 Text {
                                     anchors.fill: parent
                                     verticalAlignment: Text.AlignVCenter
                                     text: companionWindow.chapterMeta[clinicalEngine.activeSection].placeholder
-                                    color: "#64748b"
+                                    color: cadenceTracker.textSecondaryColor
                                     font.pixelSize: 12
                                     elide: Text.ElideRight
                                     visible: stripSearchInput.text.length === 0
@@ -741,11 +830,11 @@ Window {
 
                             Rectangle {
                                 visible: stripSearchInput.text.length > 0
-                                width: 20
-                                height: 20
-                                radius: 10
-                                color: "#263240"
-                                Text { anchors.centerIn: parent; text: "×"; color: "#cbd5e1"; font.pixelSize: 12 }
+                                width: 18
+                                height: 18
+                                radius: 9
+                                color: cadenceTracker.isDarkPhase ? "#263240" : Qt.rgba(0, 0, 0, 0.10)
+                                Text { anchors.centerIn: parent; text: "×"; color: cadenceTracker.textSecondaryColor; font.pixelSize: 12 }
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
@@ -758,18 +847,19 @@ Window {
                         }
                     }
 
+                    // Refresh Button (triggers color changer on click)
                     DirectionalCard {
-                        Layout.preferredWidth: 34
-                        Layout.preferredHeight: 34
-                        cardRadius: 17
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        cardRadius: 8
                         shadowStrength: 0.65
 
                         Text {
                             anchors.centerIn: parent
                             text: "↻"
-                            font.pixelSize: 16
+                            font.pixelSize: 15
                             font.bold: true
-                            color: "#cbd5e1"
+                            color: cadenceTracker.textPrimaryColor
                         }
 
                         MouseArea {
@@ -777,50 +867,63 @@ Window {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 cadenceTracker.recordUserActivity()
-                                clinicalEngine.clearAll()
+                                cadenceTracker.cycleHorizonPhase()
                             }
                         }
                     }
 
+                    // Mode Button: Dot (State 0)
                     DirectionalCard {
-                        Layout.preferredWidth: 34
-                        Layout.preferredHeight: 34
-                        cardRadius: 17
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        cardRadius: 8
                         shadowStrength: 0.65
+                        fillColor: cadenceTracker.elevatedCardColor
+                        rimWidth: 1.2
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 7
+                            height: 7
+                            radius: 3.5
+                            color: "#93c5fd"
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                companionWindow.transitionRequested(0)
+                            }
+                        }
+                    }
+
+                    // Mode Button: 3x3 (State 2)
+                    DirectionalCard {
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        cardRadius: 8
+                        shadowStrength: 0.65
+                        fillColor: cadenceTracker.elevatedCardColor
+                        rimWidth: 1.2
 
                         Item {
                             anchors.centerIn: parent
-                            width: 16
-                            height: 16
+                            width: 14
+                            height: 14
 
                             Rectangle {
-                                x: 0; y: 0
-                                width: 16; height: 3.2
-                                radius: 1.4
-                                color: "#60a5fa"
+                                x: 0; y: 0; width: 14; height: 2.8; radius: 1; color: "#60a5fa"
                             }
-
                             Grid {
-                                x: 0; y: 5.5
-                                columns: 2
-                                spacing: 2
+                                x: 0; y: 4.5; columns: 2; spacing: 1.5
                                 Repeater {
                                     model: 4
-                                    Rectangle {
-                                        width: 4.2
-                                        height: 4.2
-                                        radius: 1.2
-                                        color: "#cbd5e1"
-                                    }
+                                    Rectangle { width: 3.8; height: 3.8; radius: 1; color: cadenceTracker.textSecondaryColor }
                                 }
                             }
-
                             Rectangle {
-                                x: 12; y: 5.5
-                                width: 4
-                                height: 10.4
-                                radius: 1.4
-                                color: "#34d399"
+                                x: 10.5; y: 4.5; width: 3.5; height: 9.5; radius: 1; color: "#34d399"
                             }
                         }
 
@@ -828,46 +931,7 @@ Window {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                cadenceTracker.recordUserActivity()
-                                companionWindow.widgetState = 2
-                            }
-                        }
-                    }
-
-                    DirectionalCard {
-                        Layout.preferredWidth: 34
-                        Layout.preferredHeight: 34
-                        cardRadius: 17
-                        shadowStrength: 0.65
-
-                        Item {
-                            anchors.centerIn: parent
-                            width: 15
-                            height: 15
-
-                            Rectangle {
-                                anchors.fill: parent
-                                radius: 7.5
-                                color: "transparent"
-                                border.color: "#cbd5e1"
-                                border.width: 1.4
-                            }
-
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: 7
-                                height: 7
-                                radius: 1.2
-                                color: "#cbd5e1"
-                            }
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                cadenceTracker.recordUserActivity()
-                                companionWindow.widgetState = 3
+                                companionWindow.transitionRequested(2)
                             }
                         }
                     }
@@ -878,7 +942,7 @@ Window {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     cardRadius: 12
-                    fillColor: "#141d26"
+                    fillColor: cadenceTracker.elevatedCardColor
                     shadowStrength: 0.85
 
                     RowLayout {
@@ -899,7 +963,7 @@ Window {
 
                             Text {
                                 text: clinicalEngine.topMatchTitle
-                                color: "#f8fafc"
+                                color: cadenceTracker.textPrimaryColor
                                 font.bold: true
                                 font.pixelSize: 12
                                 elide: Text.ElideRight
@@ -909,7 +973,7 @@ Window {
 
                             Text {
                                 text: "Double-click to copy text • Single-click to add to conjoined note"
-                                color: "#94a3b8"
+                                color: cadenceTracker.textSecondaryColor
                                 font.pixelSize: 10
                                 elide: Text.ElideRight
                                 maximumLineCount: 1
@@ -951,13 +1015,60 @@ Window {
                     }
                 }
             }
+
+            // Strip Right Edge Resize Handle
+            Item {
+                anchors.right: parent.right
+                anchors.rightMargin: -8
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: 14
+                z: 100
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 3
+                    height: 24
+                    radius: 1.5
+                    color: stripResizeMouse.containsMouse || stripResizeMouse.pressed ? cadenceTracker.specularRimColor : (cadenceTracker.isDarkPhase ? "#475569" : "#94a3b8")
+                    opacity: stripResizeMouse.containsMouse || stripResizeMouse.pressed ? 0.95 : 0.5
+                }
+
+                MouseArea {
+                    id: stripResizeMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeHorCursor
+
+                    onPressed: companionWindow.isResizing = true
+                    onPositionChanged: (mouse) => {
+                        if (pressed) {
+                            let gX = mapToGlobal(mouse.x, 0).x
+                            let newW = Math.round(gX - companionWindow.x)
+                            let maxW = companionWindow.screenW - companionWindow.x - 20
+                            companionWindow.stripUserWidth = Math.max(480, Math.min(maxW, newW))
+                        }
+                    }
+                    onReleased: companionWindow.isResizing = false
+                }
+            }
         }
 
         // STATE 2: GRID SHEET (3-Column Modular Ratio: 2/3 Left 2x2 Options + 1/3 Right Conjoined Note)
         Item {
+            id: sheetContainer
             anchors.fill: parent
-            anchors.margins: 16
-            visible: companionWindow.widgetState === 2
+            anchors.margins: 12
+            visible: companionWindow.widgetState === 2 || (companionWindow.inSuctionTransition && companionWindow.previousWidgetState === 2)
+            opacity: (companionWindow.inSuctionTransition && companionWindow.previousWidgetState === 2) ? companionWindow.contentSuctionOpacity : 1.0
+
+            transformOrigin: Item.TopRight
+            scale: (companionWindow.inSuctionTransition && companionWindow.previousWidgetState === 2) ? companionWindow.contentSquishX : 1.0
+
+            transform: Translate {
+                x: (companionWindow.inSuctionTransition && companionWindow.previousWidgetState === 2) ? (companionWindow.suctionProgress * 40) : 0
+                y: (companionWindow.inSuctionTransition && companionWindow.previousWidgetState === 2) ? (-companionWindow.suctionProgress * 30) : 0
+            }
 
             ColumnLayout {
                 anchors.fill: parent
@@ -965,8 +1076,9 @@ Window {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 8
+                    spacing: 6
 
+                    // Left Side: 4 Chapter Tabs
                     Repeater {
                         model: companionWindow.chapterMeta
 
@@ -974,7 +1086,7 @@ Window {
                             Layout.preferredHeight: 34
                             Layout.preferredWidth: 136
                             cardRadius: 10
-                            fillColor: clinicalEngine.activeSection === index ? cadenceTracker.elevatedCardColor : "#151d26"
+                            fillColor: clinicalEngine.activeSection === index ? cadenceTracker.elevatedCardColor : (cadenceTracker.isDarkPhase ? "#151d26" : Qt.darker(cadenceTracker.surfaceColor, 1.12))
                             opacity: clinicalEngine.activeSection === index ? 1.0 : 0.84
                             topRightRimColor: {
                                 if (clinicalEngine.activeSection === index) return cadenceTracker.topRightHighlightColor
@@ -1013,7 +1125,7 @@ Window {
 
                                 Text {
                                     text: modelData.label
-                                    color: clinicalEngine.activeSection === index ? "#f8fafc" : "#cbd5e1"
+                                    color: clinicalEngine.activeSection === index ? cadenceTracker.textPrimaryColor : cadenceTracker.textSecondaryColor
                                     font.pixelSize: 11
                                     font.bold: clinicalEngine.activeSection === index
                                     Layout.fillWidth: true
@@ -1025,7 +1137,7 @@ Window {
                                     Layout.preferredWidth: 22
                                     Layout.preferredHeight: 18
                                     radius: 5
-                                    color: "#141c24"
+                                    color: cadenceTracker.isDarkPhase ? "#141c24" : Qt.rgba(0, 0, 0, 0.08)
                                     Text {
                                         anchors.centerIn: parent
                                         text: {
@@ -1037,7 +1149,7 @@ Window {
                                             ]
                                             return String(counts[index])
                                         }
-                                        color: (clinicalEngine.sectionProgress[index] || 0) >= 1.0 ? "#34d399" : "#e2e8f0"
+                                        color: (clinicalEngine.sectionProgress[index] || 0) >= 1.0 ? "#34d399" : cadenceTracker.textPrimaryColor
                                         font.pixelSize: 10
                                         font.bold: true
                                     }
@@ -1057,12 +1169,21 @@ Window {
 
                     Item { Layout.fillWidth: true }
 
+                    // Right Side: Refresh / Color Changer (↻)
                     DirectionalCard {
                         Layout.preferredWidth: 32
                         Layout.preferredHeight: 32
                         cardRadius: 8
-                        shadowStrength: 0.55
-                        Text { anchors.centerIn: parent; text: "◐"; font.pixelSize: 14; color: cadenceTracker.specularRimColor }
+                        shadowStrength: 0.65
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "↻"
+                            font.pixelSize: 15
+                            font.bold: true
+                            color: cadenceTracker.textPrimaryColor
+                        }
+
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
@@ -1073,17 +1194,20 @@ Window {
                         }
                     }
 
+                    // Mode Button: Dot (State 0)
                     DirectionalCard {
                         Layout.preferredWidth: 32
                         Layout.preferredHeight: 32
                         cardRadius: 8
-                        shadowStrength: 0.55
+                        shadowStrength: 0.65
+                        fillColor: companionWindow.widgetState === 0 ? (cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(0.1, 0.2, 0.3, 0.15)) : cadenceTracker.elevatedCardColor
+                        rimWidth: 1.2
 
                         Rectangle {
                             anchors.centerIn: parent
-                            width: 6
-                            height: 6
-                            radius: 3
+                            width: 7
+                            height: 7
+                            radius: 3.5
                             color: "#93c5fd"
                         }
 
@@ -1091,41 +1215,45 @@ Window {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                cadenceTracker.recordUserActivity()
-                                companionWindow.widgetState = 0
+                                companionWindow.transitionRequested(0)
                             }
                         }
                     }
 
+                    // Mode Button: Line (State 1)
                     DirectionalCard {
                         Layout.preferredWidth: 32
                         Layout.preferredHeight: 32
                         cardRadius: 8
-                        shadowStrength: 0.55
+                        shadowStrength: 0.65
+                        fillColor: companionWindow.widgetState === 1 ? (cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(0.1, 0.2, 0.3, 0.15)) : cadenceTracker.elevatedCardColor
+                        rimWidth: companionWindow.widgetState === 1 ? 1.8 : 1.2
 
                         Rectangle {
                             anchors.centerIn: parent
-                            width: 15
+                            width: 14
                             height: 3
                             radius: 1.5
-                            color: "#cbd5e1"
+                            color: companionWindow.widgetState === 1 ? cadenceTracker.specularRimColor : cadenceTracker.textSecondaryColor
                         }
 
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                cadenceTracker.recordUserActivity()
-                                companionWindow.widgetState = 1
+                                companionWindow.transitionRequested(1)
                             }
                         }
                     }
 
+                    // Mode Button: Full (State 3)
                     DirectionalCard {
                         Layout.preferredWidth: 32
                         Layout.preferredHeight: 32
                         cardRadius: 8
-                        shadowStrength: 0.55
+                        shadowStrength: 0.65
+                        fillColor: companionWindow.widgetState === 3 ? (cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(0.1, 0.2, 0.3, 0.15)) : cadenceTracker.elevatedCardColor
+                        rimWidth: companionWindow.widgetState === 3 ? 1.8 : 1.2
 
                         Rectangle {
                             anchors.centerIn: parent
@@ -1133,16 +1261,15 @@ Window {
                             height: 12
                             radius: 2
                             color: "transparent"
-                            border.color: "#f8fafc"
-                            border.width: 1.8
+                            border.color: companionWindow.widgetState === 3 ? cadenceTracker.specularRimColor : cadenceTracker.textPrimaryColor
+                            border.width: 1.5
                         }
 
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                cadenceTracker.recordUserActivity()
-                                companionWindow.widgetState = 3
+                                companionWindow.transitionRequested(3)
                             }
                         }
                     }
@@ -1156,8 +1283,8 @@ Window {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 36
                         radius: 10
-                        color: "#131b23"
-                        border.color: sheetSearchInput.cursorVisible ? cadenceTracker.specularRimColor : "#2b394a"
+                        color: cadenceTracker.isDarkPhase ? "#131b23" : Qt.rgba(1, 1, 1, 0.72)
+                        border.color: sheetSearchInput.cursorVisible ? cadenceTracker.specularRimColor : (cadenceTracker.isDarkPhase ? "#2b394a" : Qt.rgba(0, 0, 0, 0.16))
                         clip: true
 
                         RowLayout {
@@ -1166,14 +1293,14 @@ Window {
                             anchors.rightMargin: 8
                             spacing: 6
 
-                            Text { text: "⌕"; color: cadenceTracker.specularRimColor; font.pixelSize: 14 }
+                            Text { text: "⌕"; color: cadenceTracker.textSecondaryColor; font.pixelSize: 14 }
 
                             TextInput {
                                 id: sheetSearchInput
                                 Layout.fillWidth: true
                                 verticalAlignment: TextInput.AlignVCenter
                                 font.pixelSize: 12
-                                color: "#f8fafc"
+                                color: cadenceTracker.textPrimaryColor
                                 selectByMouse: true
                                 clip: true
                                 text: clinicalEngine.query
@@ -1183,11 +1310,31 @@ Window {
                                     clinicalEngine.query = text
                                 }
 
+                                Keys.onPressed: (event) => {
+                                    if ((event.key === Qt.Key_Tab || event.key === Qt.Key_Right) &&
+                                        clinicalEngine.autocompleteGhost.length > text.length &&
+                                        cursorPosition === text.length) {
+                                        clinicalEngine.acceptAutocompleteGhost()
+                                        event.accepted = true
+                                    }
+                                }
+
+                                Text {
+                                    anchors.fill: parent
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: clinicalEngine.autocompleteGhost
+                                    color: cadenceTracker.isDarkPhase ? "#4a5a6a" : "#94a3b8"
+                                    font.pixelSize: sheetSearchInput.font.pixelSize
+                                    visible: sheetSearchInput.text.length > 0 &&
+                                             clinicalEngine.autocompleteGhost.length > sheetSearchInput.text.length &&
+                                             clinicalEngine.autocompleteGhost.toLowerCase().startsWith(sheetSearchInput.text.toLowerCase())
+                                }
+
                                 Text {
                                     anchors.fill: parent
                                     verticalAlignment: Text.AlignVCenter
                                     text: companionWindow.chapterMeta[clinicalEngine.activeSection].placeholder
-                                    color: "#64748b"
+                                    color: cadenceTracker.textSecondaryColor
                                     font.pixelSize: 11
                                     elide: Text.ElideRight
                                     visible: sheetSearchInput.text.length === 0
@@ -1199,8 +1346,8 @@ Window {
                                 width: 20
                                 height: 20
                                 radius: 10
-                                color: "#263240"
-                                Text { anchors.centerIn: parent; text: "×"; color: "#cbd5e1"; font.pixelSize: 12 }
+                                color: cadenceTracker.isDarkPhase ? "#263240" : Qt.rgba(0, 0, 0, 0.10)
+                                Text { anchors.centerIn: parent; text: "×"; color: cadenceTracker.textSecondaryColor; font.pixelSize: 12 }
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
@@ -1246,7 +1393,7 @@ Window {
                         DirectionalCard {
                             width: 30; height: 36; cardRadius: 8
                             shadowStrength: 0.5
-                            Text { anchors.centerIn: parent; text: "‹"; color: "#e2e8f0"; font.pixelSize: 15 }
+                            Text { anchors.centerIn: parent; text: "‹"; color: cadenceTracker.textPrimaryColor; font.pixelSize: 15 }
                             MouseArea {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
@@ -1258,8 +1405,8 @@ Window {
                         }
                         Rectangle {
                             width: 64; height: 36; radius: 8
-                            color: "#131b23"
-                            border.color: "#2b394a"
+                            color: cadenceTracker.isDarkPhase ? "#131b23" : Qt.rgba(1, 1, 1, 0.60)
+                            border.color: cadenceTracker.isDarkPhase ? "#2b394a" : Qt.rgba(0, 0, 0, 0.12)
                             clip: true
                             Text {
                                 anchors.left: parent.left
@@ -1268,7 +1415,7 @@ Window {
                                 anchors.verticalCenter: parent.verticalCenter
                                 horizontalAlignment: Text.AlignHCenter
                                 text: String(clinicalEngine.sheetPage + 1) + " / " + String(clinicalEngine.sheetTotalPages)
-                                color: "#94a3b8"
+                                color: cadenceTracker.textSecondaryColor
                                 font.pixelSize: 11
                                 elide: Text.ElideRight
                             }
@@ -1276,7 +1423,7 @@ Window {
                         DirectionalCard {
                             width: 30; height: 36; cardRadius: 8
                             shadowStrength: 0.5
-                            Text { anchors.centerIn: parent; text: "›"; color: "#e2e8f0"; font.pixelSize: 15 }
+                            Text { anchors.centerIn: parent; text: "›"; color: cadenceTracker.textPrimaryColor; font.pixelSize: 15 }
                             MouseArea {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
@@ -1336,13 +1483,33 @@ Window {
 
                                             RowLayout {
                                                 Layout.fillWidth: true
-                                                spacing: 6
+                                                spacing: 5
 
                                                 ContainedBadge {
                                                     textValue: modelData.tag
-                                                    maxBadgeWidth: Math.max(80, cardInnerCol.width - 34)
+                                                    maxBadgeWidth: Math.max(50, cardInnerCol.width - 110)
                                                     badgeHeight: 19
                                                     pixelSize: 9
+                                                }
+
+                                                ContainedBadge {
+                                                    visible: modelData.isCustom
+                                                    textValue: "Custom"
+                                                    textColor: "#34d399"
+                                                    fillColor: "#064e3b"
+                                                    strokeColor: "#059669"
+                                                    badgeHeight: 19
+                                                    pixelSize: 8
+                                                }
+
+                                                ContainedBadge {
+                                                    visible: modelData.isEdited && !modelData.isCustom
+                                                    textValue: "Edited"
+                                                    textColor: "#fbbf24"
+                                                    fillColor: "#451a03"
+                                                    strokeColor: "#b45309"
+                                                    badgeHeight: 19
+                                                    pixelSize: 8
                                                 }
 
                                                 Item { Layout.fillWidth: true }
@@ -1351,12 +1518,70 @@ Window {
                                                     width: 20
                                                     height: 20
                                                     radius: 10
-                                                    color: cardInteriorMouse.containsMouse ? "#2563eb" : "#1e293b"
-                                                    border.color: cardInteriorMouse.containsMouse ? "#93c5fd" : "#475569"
+                                                    color: cadenceTracker.isDarkPhase ? "#1e293b" : Qt.darker(cadenceTracker.elevatedCardColor, 1.15)
+                                                    border.color: cadenceTracker.isDarkPhase ? "#475569" : Qt.darker(cadenceTracker.elevatedCardColor, 1.30)
+                                                    Text {
+                                                        anchors.centerIn: parent
+                                                        text: "⎘"
+                                                        color: cadenceTracker.textSecondaryColor
+                                                        font.pixelSize: 11
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: {
+                                                            cadenceTracker.recordUserActivity()
+                                                            cardEditorDialog.isDuplicateMode = true
+                                                            cardEditorDialog.targetCardId = modelData.itemId
+                                                            cardEditorDialog.isCurrentlyEdited = modelData.isEdited
+                                                            editCardTitleInput.text = modelData.title
+                                                            editCardDescInput.text = modelData.description
+                                                            editCardModalityInput.text = modelData.tag
+                                                            editCardCategoryInput.text = modelData.category
+                                                            cardEditorDialog.visible = true
+                                                        }
+                                                    }
+                                                }
+
+                                                Rectangle {
+                                                    width: 20
+                                                    height: 20
+                                                    radius: 10
+                                                    color: cadenceTracker.isDarkPhase ? "#1e293b" : Qt.darker(cadenceTracker.elevatedCardColor, 1.15)
+                                                    border.color: cadenceTracker.isDarkPhase ? "#475569" : Qt.darker(cadenceTracker.elevatedCardColor, 1.30)
+                                                    Text {
+                                                        anchors.centerIn: parent
+                                                        text: "✎"
+                                                        color: cadenceTracker.textSecondaryColor
+                                                        font.pixelSize: 10
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: {
+                                                            cadenceTracker.recordUserActivity()
+                                                            cardEditorDialog.isDuplicateMode = false
+                                                            cardEditorDialog.targetCardId = modelData.itemId
+                                                            cardEditorDialog.isCurrentlyEdited = modelData.isEdited
+                                                            editCardTitleInput.text = modelData.title
+                                                            editCardDescInput.text = modelData.description
+                                                            editCardModalityInput.text = modelData.tag
+                                                            editCardCategoryInput.text = modelData.category
+                                                            cardEditorDialog.visible = true
+                                                        }
+                                                    }
+                                                }
+
+                                                Rectangle {
+                                                    width: 20
+                                                    height: 20
+                                                    radius: 10
+                                                    color: cardInteriorMouse.containsMouse ? "#2563eb" : (cadenceTracker.isDarkPhase ? "#1e293b" : Qt.darker(cadenceTracker.elevatedCardColor, 1.15))
+                                                    border.color: cardInteriorMouse.containsMouse ? "#93c5fd" : (cadenceTracker.isDarkPhase ? "#475569" : Qt.darker(cadenceTracker.elevatedCardColor, 1.30))
                                                     Text {
                                                         anchors.centerIn: parent
                                                         text: "+"
-                                                        color: "#ffffff"
+                                                        color: cardInteriorMouse.containsMouse ? "#ffffff" : cadenceTracker.textPrimaryColor
                                                         font.pixelSize: 12
                                                         font.bold: true
                                                     }
@@ -1368,7 +1593,7 @@ Window {
                                                 text: modelData.title
                                                 font.bold: true
                                                 font.pixelSize: 12
-                                                color: "#f8fafc"
+                                                color: cadenceTracker.textPrimaryColor
                                                 wrapMode: Text.WordWrap
                                                 elide: Text.ElideRight
                                                 maximumLineCount: 2
@@ -1380,7 +1605,7 @@ Window {
                                                 verticalAlignment: Text.AlignTop
                                                 text: modelData.description
                                                 font.pixelSize: 11
-                                                color: "#cbd5e1"
+                                                color: cadenceTracker.textSecondaryColor
                                                 wrapMode: Text.WordWrap
                                                 elide: Text.ElideRight
                                                 maximumLineCount: 5
@@ -1421,7 +1646,7 @@ Window {
                             anchors.fill: parent
                             anchors.bottomMargin: 6
                             cardRadius: 12
-                            fillColor: "#14221d"
+                            fillColor: cadenceTracker.isDarkPhase ? "#14221d" : Qt.tint(cadenceTracker.surfaceColor, "#1510b981")
                             selected: true
                             rimWidth: 1.7
                             shadowStrength: 1.0
@@ -1444,7 +1669,7 @@ Window {
                                         text: "Conjoined Note (" + String(clinicalEngine.totalSelectedCount) + ")"
                                         font.bold: true
                                         font.pixelSize: 12
-                                        color: "#6ee7b7"
+                                        color: cadenceTracker.isDarkPhase ? "#6ee7b7" : "#065f46"
                                         Layout.fillWidth: true
                                         elide: Text.ElideRight
                                         maximumLineCount: 1
@@ -1494,8 +1719,8 @@ Window {
                                                 width: selectedChipsFlow.width
                                                 implicitHeight: chipLayout.implicitHeight + 10
                                                 radius: 8
-                                                color: "#1d3229"
-                                                border.color: "#2e5242"
+                                                color: cadenceTracker.isDarkPhase ? "#1d3229" : Qt.rgba(1, 1, 1, 0.70)
+                                                border.color: cadenceTracker.isDarkPhase ? "#2e5242" : Qt.rgba(0.2, 0.4, 0.3, 0.25)
                                                 clip: true
 
                                                 RowLayout {
@@ -1506,9 +1731,9 @@ Window {
 
                                                     ContainedBadge {
                                                         textValue: modelData.tag
-                                                        textColor: "#6ee7b7"
-                                                        fillColor: "#264739"
-                                                        strokeColor: "#346350"
+                                                        textColor: cadenceTracker.isDarkPhase ? "#6ee7b7" : "#065f46"
+                                                        fillColor: cadenceTracker.isDarkPhase ? "#264739" : "#d1fae5"
+                                                        strokeColor: cadenceTracker.isDarkPhase ? "#346350" : "#a7f3d0"
                                                         maxBadgeWidth: 102
                                                         badgeHeight: 18
                                                         pixelSize: 9
@@ -1516,7 +1741,7 @@ Window {
 
                                                     Text {
                                                         text: modelData.title
-                                                        color: "#f0fdf4"
+                                                        color: cadenceTracker.textPrimaryColor
                                                         font.pixelSize: 11
                                                         Layout.fillWidth: true
                                                         wrapMode: Text.WordWrap
@@ -1526,7 +1751,7 @@ Window {
 
                                                     Text {
                                                         text: "×"
-                                                        color: "#94a3b8"
+                                                        color: cadenceTracker.textSecondaryColor
                                                         font.pixelSize: 13
                                                         font.bold: true
                                                     }
@@ -1549,8 +1774,8 @@ Window {
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 104
                                     radius: 8
-                                    color: "#0e1713"
-                                    border.color: "#224233"
+                                    color: cadenceTracker.isDarkPhase ? "#0e1713" : Qt.rgba(1, 1, 1, 0.75)
+                                    border.color: cadenceTracker.isDarkPhase ? "#224233" : Qt.rgba(0.2, 0.4, 0.3, 0.25)
                                     clip: true
 
                                     Flickable {
@@ -1566,7 +1791,9 @@ Window {
                                             text: clinicalEngine.conjoinedNarrative.length > 0
                                                 ? clinicalEngine.conjoinedNarrative
                                                 : "Selected options will be automatically conjoined here into your clinical note draft."
-                                            color: clinicalEngine.conjoinedNarrative.length > 0 ? "#cbd5e1" : "#527967"
+                                            color: clinicalEngine.conjoinedNarrative.length > 0
+                                                ? cadenceTracker.textPrimaryColor
+                                                : (cadenceTracker.isDarkPhase ? "#527967" : "#047857")
                                             font.pixelSize: 10
                                             wrapMode: Text.WordWrap
                                         }
@@ -1581,8 +1808,8 @@ Window {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 42
                     radius: 10
-                    color: "#131b23"
-                    border.color: "#2b394a"
+                    color: cadenceTracker.isDarkPhase ? "#131b23" : Qt.rgba(1, 1, 1, 0.75)
+                    border.color: cadenceTracker.isDarkPhase ? "#2b394a" : Qt.rgba(0.4, 0.4, 0.4, 0.25)
                     clip: true
 
                     RowLayout {
@@ -1595,7 +1822,8 @@ Window {
                             Layout.preferredWidth: 116
                             Layout.preferredHeight: 24
                             radius: 12
-                            color: "#1e293b"
+                            color: cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(0.9, 0.92, 0.95, 0.8)
+                            border.color: cadenceTracker.isDarkPhase ? "transparent" : Qt.rgba(0.3, 0.3, 0.3, 0.15)
                             clip: true
 
                             Rectangle {
@@ -1614,7 +1842,7 @@ Window {
                                 anchors.verticalCenter: parent.verticalCenter
                                 horizontalAlignment: Text.AlignHCenter
                                 text: String(clinicalEngine.totalSelectedCount) + " items • " + String(clinicalEngine.wordCount) + "w"
-                                color: "#e2e8f0"
+                                color: cadenceTracker.textPrimaryColor
                                 font.pixelSize: 10
                                 font.bold: true
                                 elide: Text.ElideRight
@@ -1626,15 +1854,15 @@ Window {
                             Layout.preferredHeight: 26
                             Layout.preferredWidth: nextStepText.implicitWidth + 20
                             radius: 8
-                            color: "#1e293b"
-                            border.color: cadenceTracker.peripheralCueActive ? "#fbbf24" : "#334155"
+                            color: cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(0.9, 0.92, 0.95, 0.8)
+                            border.color: cadenceTracker.peripheralCueActive ? "#fbbf24" : (cadenceTracker.isDarkPhase ? "#334155" : Qt.rgba(0.3, 0.3, 0.3, 0.2))
                             clip: true
 
                             Text {
                                 id: nextStepText
                                 anchors.centerIn: parent
                                 text: "Next: " + companionWindow.chapterMeta[Math.max(0, clinicalEngine.recommendedNextSection)].label + " →"
-                                color: "#cbd5e1"
+                                color: cadenceTracker.textSecondaryColor
                                 font.pixelSize: 10
                             }
 
@@ -1683,7 +1911,7 @@ Window {
                             Text {
                                 anchors.centerIn: parent
                                 text: "↻"
-                                color: "#cbd5e1"
+                                color: cadenceTracker.textPrimaryColor
                                 font.pixelSize: 15
                                 font.bold: true
                             }
@@ -1700,13 +1928,148 @@ Window {
                     }
                 }
             }
+
+            // Sheet Right Edge Resize Handle (Horizontal)
+            Item {
+                id: sheetRightResizeHandle
+                anchors.right: parent.right
+                anchors.rightMargin: -8
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 24
+                width: 14
+                z: 100
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 3
+                    height: 36
+                    radius: 1.5
+                    color: sheetRightResizeMouse.containsMouse || sheetRightResizeMouse.pressed ? cadenceTracker.specularRimColor : (cadenceTracker.isDarkPhase ? "#475569" : "#94a3b8")
+                    opacity: sheetRightResizeMouse.containsMouse || sheetRightResizeMouse.pressed ? 0.95 : 0.5
+                }
+
+                MouseArea {
+                    id: sheetRightResizeMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeHorCursor
+
+                    onPressed: companionWindow.isResizing = true
+                    onPositionChanged: (mouse) => {
+                        if (pressed) {
+                            let globalX = mapToGlobal(mouse.x, 0).x
+                            let newW = Math.round(globalX - companionWindow.x)
+                            let maxW = companionWindow.screenW - companionWindow.x - 20
+                            companionWindow.sheetUserWidth = Math.max(720, Math.min(maxW, newW))
+                        }
+                    }
+                    onReleased: companionWindow.isResizing = false
+                }
+            }
+
+            // Sheet Bottom Edge Resize Handle (Vertical)
+            Item {
+                id: sheetBottomResizeHandle
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.rightMargin: 24
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: -8
+                height: 14
+                z: 100
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 36
+                    height: 3
+                    radius: 1.5
+                    color: sheetBottomResizeMouse.containsMouse || sheetBottomResizeMouse.pressed ? cadenceTracker.specularRimColor : (cadenceTracker.isDarkPhase ? "#475569" : "#94a3b8")
+                    opacity: sheetBottomResizeMouse.containsMouse || sheetBottomResizeMouse.pressed ? 0.95 : 0.5
+                }
+
+                MouseArea {
+                    id: sheetBottomResizeMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeVerCursor
+
+                    onPressed: companionWindow.isResizing = true
+                    onPositionChanged: (mouse) => {
+                        if (pressed) {
+                            let globalY = mapToGlobal(0, mouse.y).y
+                            let newH = Math.round(globalY - companionWindow.y)
+                            let maxH = companionWindow.screenH - companionWindow.y - 20
+                            companionWindow.sheetUserHeight = Math.max(480, Math.min(maxH, newH))
+                        }
+                    }
+                    onReleased: companionWindow.isResizing = false
+                }
+            }
+
+            // Sheet Bottom-Right Corner Resize Handle (Both dimensions)
+            Item {
+                id: sheetCornerResizeHandle
+                anchors.right: parent.right
+                anchors.rightMargin: -8
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: -8
+                width: 22
+                height: 22
+                z: 101
+
+                Canvas {
+                    anchors.fill: parent
+                    onPaint: {
+                        let ctx = getContext("2d")
+                        ctx.clearRect(0, 0, width, height)
+                        ctx.strokeStyle = sheetCornerResizeMouse.containsMouse || sheetCornerResizeMouse.pressed ? cadenceTracker.specularRimColor : (cadenceTracker.isDarkPhase ? "#475569" : "#94a3b8")
+                        ctx.lineWidth = 1.5
+                        ctx.beginPath()
+                        ctx.moveTo(width - 4, height - 12); ctx.lineTo(width - 12, height - 4);
+                        ctx.moveTo(width - 4, height - 8);  ctx.lineTo(width - 8, height - 4);
+                        ctx.moveTo(width - 4, height - 4);  ctx.lineTo(width - 4, height - 4);
+                        ctx.stroke()
+                    }
+                }
+
+                MouseArea {
+                    id: sheetCornerResizeMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeFDiagCursor
+
+                    onPressed: companionWindow.isResizing = true
+                    onPositionChanged: (mouse) => {
+                        if (pressed) {
+                            let g = mapToGlobal(mouse.x, mouse.y)
+                            let newW = Math.round(g.x - companionWindow.x)
+                            let newH = Math.round(g.y - companionWindow.y)
+                            let maxW = companionWindow.screenW - companionWindow.x - 20
+                            let maxH = companionWindow.screenH - companionWindow.y - 20
+                            companionWindow.sheetUserWidth = Math.max(720, Math.min(maxW, newW))
+                            companionWindow.sheetUserHeight = Math.max(480, Math.min(maxH, newH))
+                        }
+                    }
+                    onReleased: companionWindow.isResizing = false
+                }
+            }
         }
 
         // STATE 3: FULL CLINICAL WORKSPACE
         Item {
             anchors.fill: parent
-            anchors.margins: 20
-            visible: companionWindow.widgetState === 3
+            anchors.margins: 12
+            visible: companionWindow.widgetState === 3 || (companionWindow.inSuctionTransition && companionWindow.previousWidgetState === 3)
+            opacity: (companionWindow.inSuctionTransition && companionWindow.previousWidgetState === 3) ? companionWindow.contentSuctionOpacity : 1.0
+
+            transformOrigin: Item.TopRight
+            scale: (companionWindow.inSuctionTransition && companionWindow.previousWidgetState === 3) ? companionWindow.contentSquishX : 1.0
+
+            transform: Translate {
+                x: (companionWindow.inSuctionTransition && companionWindow.previousWidgetState === 3) ? (companionWindow.suctionProgress * 60) : 0
+                y: (companionWindow.inSuctionTransition && companionWindow.previousWidgetState === 3) ? (-companionWindow.suctionProgress * 40) : 0
+            }
 
             ColumnLayout {
                 anchors.fill: parent
@@ -1714,7 +2077,7 @@ Window {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 12
+                    spacing: 8
 
                     Item {
                         Layout.preferredWidth: 42
@@ -1726,7 +2089,7 @@ Window {
                             layer.samples: 4
 
                             ShapePath {
-                                strokeColor: "#293545"
+                                strokeColor: cadenceTracker.isDarkPhase ? "#293545" : Qt.rgba(0.2, 0.3, 0.3, 0.25)
                                 strokeWidth: 4
                                 fillColor: "transparent"
                                 PathAngleArc {
@@ -1753,7 +2116,7 @@ Window {
                         Text {
                             anchors.centerIn: parent
                             text: Math.round(clinicalEngine.endowedProgress * 100) + "%"
-                            color: "#f8fafc"
+                            color: cadenceTracker.textPrimaryColor
                             font.pixelSize: 10
                             font.bold: true
                         }
@@ -1769,14 +2132,14 @@ Window {
                                 text: "Therapist Documentation Companion"
                                 font.bold: true
                                 font.pixelSize: 17
-                                color: "#f8fafc"
+                                color: cadenceTracker.textPrimaryColor
                                 elide: Text.ElideRight
                             }
                             ContainedBadge {
                                 textValue: "Liz Wegner Proprietary Software Collective"
-                                textColor: "#6ee7b7"
-                                fillColor: "#1b362c"
-                                strokeColor: "#34d399"
+                                textColor: cadenceTracker.isDarkPhase ? "#6ee7b7" : "#065f46"
+                                fillColor: cadenceTracker.isDarkPhase ? "#1b362c" : "#d1fae5"
+                                strokeColor: cadenceTracker.isDarkPhase ? "#34d399" : "#a7f3d0"
                                 maxBadgeWidth: 280
                                 badgeHeight: 20
                                 pixelSize: 10
@@ -1787,7 +2150,7 @@ Window {
                             Layout.fillWidth: true
                             text: "1,385 Clinical Interventions • 20 Modalities • 160 Session Themes • 100% Local & Private"
                             font.pixelSize: 11
-                            color: "#94a3b8"
+                            color: cadenceTracker.textSecondaryColor
                             elide: Text.ElideRight
                         }
                     }
@@ -1817,21 +2180,30 @@ Window {
 
                     ContainedBadge {
                         textValue: Math.round(cadenceTracker.currentFps) + " FPS • " + clinicalEngine.lastSearchLatencyMs.toFixed(2) + " ms"
-                        textColor: "#94a3b8"
-                        fillColor: "#131b23"
-                        strokeColor: "#2b394a"
+                        textColor: cadenceTracker.textSecondaryColor
+                        fillColor: cadenceTracker.isDarkPhase ? "#131b23" : Qt.rgba(1, 1, 1, 0.70)
+                        strokeColor: cadenceTracker.isDarkPhase ? "#2b394a" : Qt.rgba(0.2, 0.3, 0.4, 0.25)
                         maxBadgeWidth: 160
                         badgeHeight: 28
                         pixelSize: 10
                         boldText: false
                     }
 
+                    // Refresh Button (triggers color changer on click)
                     DirectionalCard {
-                        Layout.preferredWidth: 34
+                        Layout.preferredWidth: 32
                         Layout.preferredHeight: 32
                         cardRadius: 8
-                        shadowStrength: 0.55
-                        Text { anchors.centerIn: parent; text: "◐"; font.pixelSize: 15; color: cadenceTracker.specularRimColor }
+                        shadowStrength: 0.65
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "↻"
+                            font.pixelSize: 15
+                            font.bold: true
+                            color: cadenceTracker.textPrimaryColor
+                        }
+
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
@@ -1842,94 +2214,92 @@ Window {
                         }
                     }
 
-                    Repeater {
-                        model: [
-                            { type: "dot",    stateVal: 0 },
-                            { type: "line",   stateVal: 1 },
-                            { type: "sheet",  stateVal: 2 },
-                            { type: "square", stateVal: 3 }
-                        ]
-                        DirectionalCard {
-                            Layout.preferredWidth: 34
-                            Layout.preferredHeight: 32
-                            cardRadius: 8
-                            fillColor: companionWindow.widgetState === modelData.stateVal ? "#1e293b" : cadenceTracker.elevatedCardColor
-                            rimWidth: companionWindow.widgetState === modelData.stateVal ? 1.8 : 1.2
-                            shadowStrength: 0.55
+                    // Mode Button: Dot (State 0)
+                    DirectionalCard {
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        cardRadius: 8
+                        shadowStrength: 0.65
+                        fillColor: companionWindow.widgetState === 0 ? (cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(0.1, 0.2, 0.3, 0.15)) : cadenceTracker.elevatedCardColor
+                        rimWidth: 1.2
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 7
+                            height: 7
+                            radius: 3.5
+                            color: "#93c5fd"
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                companionWindow.transitionRequested(0)
+                            }
+                        }
+                    }
+
+                    // Mode Button: Line (State 1)
+                    DirectionalCard {
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        cardRadius: 8
+                        shadowStrength: 0.65
+                        fillColor: companionWindow.widgetState === 1 ? (cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(0.1, 0.2, 0.3, 0.15)) : cadenceTracker.elevatedCardColor
+                        rimWidth: companionWindow.widgetState === 1 ? 1.8 : 1.2
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 14
+                            height: 3
+                            radius: 1.5
+                            color: companionWindow.widgetState === 1 ? cadenceTracker.specularRimColor : cadenceTracker.textSecondaryColor
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                companionWindow.transitionRequested(1)
+                            }
+                        }
+                    }
+
+                    // Mode Button: 3x3 (State 2)
+                    DirectionalCard {
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        cardRadius: 8
+                        shadowStrength: 0.65
+                        fillColor: companionWindow.widgetState === 2 ? (cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(0.1, 0.2, 0.3, 0.15)) : cadenceTracker.elevatedCardColor
+                        rimWidth: companionWindow.widgetState === 2 ? 1.8 : 1.2
+
+                        Item {
+                            anchors.centerIn: parent
+                            width: 14
+                            height: 14
 
                             Rectangle {
-                                visible: modelData.type === "dot"
-                                anchors.centerIn: parent
-                                width: 7
-                                height: 7
-                                radius: 3.5
-                                color: "#93c5fd"
+                                x: 0; y: 0; width: 14; height: 2.8; radius: 1; color: "#60a5fa"
                             }
-
+                            Grid {
+                                x: 0; y: 4.5; columns: 2; spacing: 1.5
+                                Repeater {
+                                    model: 4
+                                    Rectangle { width: 3.8; height: 3.8; radius: 1; color: cadenceTracker.textSecondaryColor }
+                                }
+                            }
                             Rectangle {
-                                visible: modelData.type === "line"
-                                anchors.centerIn: parent
-                                width: 16
-                                height: 3
-                                radius: 1.5
-                                color: "#cbd5e1"
+                                x: 10.5; y: 4.5; width: 3.5; height: 9.5; radius: 1; color: "#34d399"
                             }
+                        }
 
-                            Item {
-                                visible: modelData.type === "sheet"
-                                anchors.centerIn: parent
-                                width: 16
-                                height: 16
-
-                                Rectangle {
-                                    x: 0; y: 0
-                                    width: 16; height: 3.2
-                                    radius: 1.4
-                                    color: "#60a5fa"
-                                }
-
-                                Grid {
-                                    x: 0; y: 5.5
-                                    columns: 2
-                                    spacing: 2
-                                    Repeater {
-                                        model: 4
-                                        Rectangle {
-                                            width: 4.2
-                                            height: 4.2
-                                            radius: 1.2
-                                            color: "#cbd5e1"
-                                        }
-                                    }
-                                }
-
-                                Rectangle {
-                                    x: 12; y: 5.5
-                                    width: 4
-                                    height: 10.4
-                                    radius: 1.4
-                                    color: "#34d399"
-                                }
-                            }
-
-                            Rectangle {
-                                visible: modelData.type === "square"
-                                anchors.centerIn: parent
-                                width: 12
-                                height: 12
-                                radius: 2
-                                color: "transparent"
-                                border.color: "#f8fafc"
-                                border.width: 1.8
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    cadenceTracker.recordUserActivity()
-                                    companionWindow.widgetState = modelData.stateVal
-                                }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                companionWindow.transitionRequested(2)
                             }
                         }
                     }
@@ -1948,7 +2318,7 @@ Window {
                             Layout.preferredWidth: Math.floor((chapterBarRow.width - 36) / 4)
                             Layout.preferredHeight: 56
                             cardRadius: 12
-                            fillColor: clinicalEngine.activeSection === index ? cadenceTracker.elevatedCardColor : "#151d26"
+                            fillColor: clinicalEngine.activeSection === index ? cadenceTracker.elevatedCardColor : (cadenceTracker.isDarkPhase ? "#151d26" : Qt.rgba(1, 1, 1, 0.65))
                             opacity: clinicalEngine.activeSection === index ? 1.0 : 0.85
                             topRightRimColor: {
                                 if (clinicalEngine.activeSection === index) return cadenceTracker.topRightHighlightColor
@@ -1977,12 +2347,12 @@ Window {
                                     width: 26
                                     height: 26
                                     radius: 13
-                                    color: (clinicalEngine.sectionProgress[index] || 0) >= 1.0 ? "#10b981" : "#1e293b"
+                                    color: (clinicalEngine.sectionProgress[index] || 0) >= 1.0 ? "#10b981" : (cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(0.85, 0.9, 0.95, 0.9))
                                     border.color: (clinicalEngine.sectionProgress[index] || 0) >= 1.0 ? "#6ee7b7" : cadenceTracker.specularRimColor
                                     Text {
                                         anchors.centerIn: parent
                                         text: (clinicalEngine.sectionProgress[index] || 0) >= 1.0 ? "✓" : String(index + 1)
-                                        color: "#ffffff"
+                                        color: (clinicalEngine.sectionProgress[index] || 0) >= 1.0 ? "#ffffff" : cadenceTracker.textPrimaryColor
                                         font.pixelSize: 11
                                         font.bold: true
                                     }
@@ -1994,7 +2364,7 @@ Window {
                                     Text {
                                         Layout.fillWidth: true
                                         text: modelData.label
-                                        color: "#f8fafc"
+                                        color: cadenceTracker.textPrimaryColor
                                         font.pixelSize: 13
                                         font.bold: true
                                         elide: Text.ElideRight
@@ -2003,7 +2373,7 @@ Window {
                                     Text {
                                         Layout.fillWidth: true
                                         text: "Recommended: " + modelData.rangeText
-                                        color: "#94a3b8"
+                                        color: cadenceTracker.textSecondaryColor
                                         font.pixelSize: 10
                                         elide: Text.ElideRight
                                         maximumLineCount: 1
@@ -2014,8 +2384,8 @@ Window {
                                     Layout.preferredWidth: 34
                                     Layout.preferredHeight: 24
                                     radius: 8
-                                    color: "#141c24"
-                                    border.color: "#2b394a"
+                                    color: cadenceTracker.isDarkPhase ? "#141c24" : Qt.rgba(1, 1, 1, 0.85)
+                                    border.color: cadenceTracker.isDarkPhase ? "#2b394a" : Qt.rgba(0.3, 0.3, 0.3, 0.2)
                                     Text {
                                         anchors.centerIn: parent
                                         text: {
@@ -2027,7 +2397,7 @@ Window {
                                             ]
                                             return String(counts[index])
                                         }
-                                        color: (clinicalEngine.sectionProgress[index] || 0) >= 1.0 ? "#34d399" : "#f8fafc"
+                                        color: (clinicalEngine.sectionProgress[index] || 0) >= 1.0 ? "#34d399" : cadenceTracker.textPrimaryColor
                                         font.pixelSize: 12
                                         font.bold: true
                                     }
@@ -2063,8 +2433,8 @@ Window {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 42
                             radius: 12
-                            color: "#131b23"
-                            border.color: fullSearchInput.cursorVisible ? cadenceTracker.specularRimColor : "#2b394a"
+                            color: cadenceTracker.isDarkPhase ? "#131b23" : Qt.rgba(1, 1, 1, 0.80)
+                            border.color: fullSearchInput.cursorVisible ? cadenceTracker.specularRimColor : (cadenceTracker.isDarkPhase ? "#2b394a" : Qt.rgba(0.3, 0.3, 0.3, 0.25))
                             border.width: fullSearchInput.cursorVisible ? 1.5 : 1
                             clip: true
 
@@ -2081,7 +2451,7 @@ Window {
                                     Layout.fillWidth: true
                                     verticalAlignment: TextInput.AlignVCenter
                                     font.pixelSize: 13
-                                    color: "#f8fafc"
+                                    color: cadenceTracker.textPrimaryColor
                                     selectByMouse: true
                                     clip: true
                                     text: clinicalEngine.query
@@ -2091,11 +2461,31 @@ Window {
                                         clinicalEngine.query = text
                                     }
 
+                                    Keys.onPressed: (event) => {
+                                        if ((event.key === Qt.Key_Tab || event.key === Qt.Key_Right) &&
+                                            clinicalEngine.autocompleteGhost.length > text.length &&
+                                            cursorPosition === text.length) {
+                                            clinicalEngine.acceptAutocompleteGhost()
+                                            event.accepted = true
+                                        }
+                                    }
+
+                                    Text {
+                                        anchors.fill: parent
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: clinicalEngine.autocompleteGhost
+                                        color: cadenceTracker.isDarkPhase ? "#4a5a6a" : "#94a3b8"
+                                        font.pixelSize: fullSearchInput.font.pixelSize
+                                        visible: fullSearchInput.text.length > 0 &&
+                                                 clinicalEngine.autocompleteGhost.length > fullSearchInput.text.length &&
+                                                 clinicalEngine.autocompleteGhost.toLowerCase().startsWith(fullSearchInput.text.toLowerCase())
+                                    }
+
                                     Text {
                                         anchors.fill: parent
                                         verticalAlignment: Text.AlignVCenter
                                         text: companionWindow.chapterMeta[clinicalEngine.activeSection].placeholder
-                                        color: "#64748b"
+                                        color: cadenceTracker.textSecondaryColor
                                         font.pixelSize: 12
                                         elide: Text.ElideRight
                                         visible: fullSearchInput.text.length === 0
@@ -2114,11 +2504,11 @@ Window {
                                             width: 54
                                             height: 26
                                             radius: 6
-                                            color: clinicalEngine.searchMode === modelData.modeVal ? cadenceTracker.specularRimColor : "#1e293b"
+                                            color: clinicalEngine.searchMode === modelData.modeVal ? cadenceTracker.specularRimColor : (cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(0.88, 0.92, 0.96, 0.85))
                                             Text {
                                                 anchors.centerIn: parent
                                                 text: modelData.label
-                                                color: clinicalEngine.searchMode === modelData.modeVal ? "#0f172a" : "#cbd5e1"
+                                                color: clinicalEngine.searchMode === modelData.modeVal ? "#0f172a" : cadenceTracker.textSecondaryColor
                                                 font.pixelSize: 10
                                                 font.bold: true
                                             }
@@ -2141,7 +2531,7 @@ Window {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 34
                             cardRadius: 8
-                            fillColor: "#1b332b"
+                            fillColor: cadenceTracker.isDarkPhase ? "#1b332b" : Qt.rgba(0.9, 0.98, 0.94, 0.9)
                             selected: true
                             shadowStrength: 0.55
 
@@ -2154,7 +2544,7 @@ Window {
                                 Text {
                                     text: "✦ Modality Cue: " + clinicalEngine.detectedModality +
                                           " (" + String(clinicalEngine.detectedConfidencePercent) + "% on \"" + clinicalEngine.detectedCuesText + "\")"
-                                    color: "#a7f3d0"
+                                    color: cadenceTracker.isDarkPhase ? "#a7f3d0" : "#065f46"
                                     font.pixelSize: 11
                                     font.bold: true
                                     Layout.fillWidth: true
@@ -2213,12 +2603,12 @@ Window {
                                     height: 28
                                     width: 82
                                     radius: 8
-                                    color: clinicalEngine.selectedModality === "all" ? cadenceTracker.specularRimColor : "#1e293b"
-                                    border.color: "#334155"
+                                    color: clinicalEngine.selectedModality === "all" ? cadenceTracker.specularRimColor : (cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(1, 1, 1, 0.8))
+                                    border.color: cadenceTracker.isDarkPhase ? "#334155" : Qt.rgba(0.3, 0.3, 0.3, 0.2)
                                     Text {
                                         anchors.centerIn: parent
                                         text: "All (1,385)"
-                                        color: clinicalEngine.selectedModality === "all" ? "#0f172a" : "#cbd5e1"
+                                        color: clinicalEngine.selectedModality === "all" ? "#0f172a" : cadenceTracker.textSecondaryColor
                                         font.pixelSize: 10
                                         font.bold: true
                                     }
@@ -2238,14 +2628,14 @@ Window {
                                         height: 28
                                         width: modPillText.implicitWidth + 18
                                         radius: 8
-                                        color: clinicalEngine.selectedModality === modelData ? cadenceTracker.specularRimColor : "#1e293b"
-                                        border.color: "#334155"
+                                        color: clinicalEngine.selectedModality === modelData ? cadenceTracker.specularRimColor : (cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(1, 1, 1, 0.8))
+                                        border.color: cadenceTracker.isDarkPhase ? "#334155" : Qt.rgba(0.3, 0.3, 0.3, 0.2)
                                         clip: true
                                         Text {
                                             id: modPillText
                                             anchors.centerIn: parent
                                             text: modelData
-                                            color: clinicalEngine.selectedModality === modelData ? "#0f172a" : "#cbd5e1"
+                                            color: clinicalEngine.selectedModality === modelData ? "#0f172a" : cadenceTracker.textSecondaryColor
                                             font.pixelSize: 10
                                             font.bold: clinicalEngine.selectedModality === modelData
                                         }
@@ -2281,7 +2671,7 @@ Window {
                                     width: parent.width - 10
                                     height: parent.height - 8
                                     cardRadius: 12
-                                    fillColor: isSelected ? "#193028" : cadenceTracker.elevatedCardColor
+                                    fillColor: isSelected ? (cadenceTracker.isDarkPhase ? "#193028" : Qt.rgba(0.85, 0.98, 0.9, 0.95)) : cadenceTracker.elevatedCardColor
                                     selected: isSelected
                                     hovered: listEdgeDragMouse.containsMouse || listInteriorClickMouse.containsMouse
                                     rimWidth: isSelected ? 2.0 : 1.6
@@ -2319,13 +2709,33 @@ Window {
 
                                                 ContainedBadge {
                                                     textValue: category
-                                                    textColor: "#cbd5e1"
-                                                    fillColor: "#131b23"
-                                                    strokeColor: "#2b394a"
+                                                    textColor: cadenceTracker.textSecondaryColor
+                                                    fillColor: cadenceTracker.isDarkPhase ? "#131b23" : Qt.rgba(1, 1, 1, 0.7)
+                                                    strokeColor: cadenceTracker.isDarkPhase ? "#2b394a" : Qt.rgba(0.3, 0.3, 0.3, 0.2)
                                                     boldText: false
-                                                    maxBadgeWidth: 210
+                                                    maxBadgeWidth: 160
                                                     badgeHeight: 19
                                                     pixelSize: 9
+                                                }
+
+                                                ContainedBadge {
+                                                    visible: isCustom
+                                                    textValue: "Custom"
+                                                    textColor: "#34d399"
+                                                    fillColor: "#064e3b"
+                                                    strokeColor: "#059669"
+                                                    badgeHeight: 19
+                                                    pixelSize: 8
+                                                }
+
+                                                ContainedBadge {
+                                                    visible: isEdited && !isCustom
+                                                    textValue: "Edited"
+                                                    textColor: "#fbbf24"
+                                                    fillColor: "#451a03"
+                                                    strokeColor: "#b45309"
+                                                    badgeHeight: 19
+                                                    pixelSize: 8
                                                 }
 
                                                 Item { Layout.fillWidth: true }
@@ -2334,7 +2744,7 @@ Window {
                                             Text {
                                                 Layout.fillWidth: true
                                                 text: title
-                                                color: "#f8fafc"
+                                                color: cadenceTracker.textPrimaryColor
                                                 font.pixelSize: 13
                                                 font.bold: true
                                                 elide: Text.ElideRight
@@ -2346,7 +2756,7 @@ Window {
                                                 Layout.fillHeight: true
                                                 verticalAlignment: Text.AlignTop
                                                 text: description
-                                                color: "#cbd5e1"
+                                                color: cadenceTracker.textSecondaryColor
                                                 font.pixelSize: 11
                                                 wrapMode: Text.WordWrap
                                                 elide: Text.ElideRight
@@ -2354,18 +2764,79 @@ Window {
                                             }
                                         }
 
-                                        Rectangle {
-                                            Layout.preferredWidth: 28
-                                            Layout.preferredHeight: 28
-                                            radius: 14
-                                            color: isSelected ? "#10b981" : (listInteriorClickMouse.containsMouse ? "#2563eb" : "#1e293b")
-                                            border.color: isSelected ? "#6ee7b7" : "#475569"
-                                            Text {
-                                                anchors.centerIn: parent
-                                                text: isSelected ? "✓" : "+"
-                                                color: "#ffffff"
-                                                font.pixelSize: 13
-                                                font.bold: true
+                                        RowLayout {
+                                            spacing: 6
+                                            Rectangle {
+                                                Layout.preferredWidth: 26
+                                                Layout.preferredHeight: 26
+                                                radius: 13
+                                                color: cadenceTracker.isDarkPhase ? "#1e293b" : Qt.darker(cadenceTracker.elevatedCardColor, 1.15)
+                                                border.color: cadenceTracker.isDarkPhase ? "#475569" : Qt.darker(cadenceTracker.elevatedCardColor, 1.30)
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    text: "⎘"
+                                                    color: cadenceTracker.textSecondaryColor
+                                                    font.pixelSize: 12
+                                                }
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: {
+                                                        cadenceTracker.recordUserActivity()
+                                                        cardEditorDialog.isDuplicateMode = true
+                                                        cardEditorDialog.targetCardId = itemId
+                                                        cardEditorDialog.isCurrentlyEdited = isEdited
+                                                        editCardTitleInput.text = title
+                                                        editCardDescInput.text = description
+                                                        editCardModalityInput.text = shortModality.length > 0 ? shortModality : modality
+                                                        editCardCategoryInput.text = category
+                                                        cardEditorDialog.visible = true
+                                                    }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                Layout.preferredWidth: 26
+                                                Layout.preferredHeight: 26
+                                                radius: 13
+                                                color: cadenceTracker.isDarkPhase ? "#1e293b" : Qt.darker(cadenceTracker.elevatedCardColor, 1.15)
+                                                border.color: cadenceTracker.isDarkPhase ? "#475569" : Qt.darker(cadenceTracker.elevatedCardColor, 1.30)
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    text: "✎"
+                                                    color: cadenceTracker.textSecondaryColor
+                                                    font.pixelSize: 11
+                                                }
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: {
+                                                        cadenceTracker.recordUserActivity()
+                                                        cardEditorDialog.isDuplicateMode = false
+                                                        cardEditorDialog.targetCardId = itemId
+                                                        cardEditorDialog.isCurrentlyEdited = isEdited
+                                                        editCardTitleInput.text = title
+                                                        editCardDescInput.text = description
+                                                        editCardModalityInput.text = shortModality.length > 0 ? shortModality : modality
+                                                        editCardCategoryInput.text = category
+                                                        cardEditorDialog.visible = true
+                                                    }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                Layout.preferredWidth: 28
+                                                Layout.preferredHeight: 28
+                                                radius: 14
+                                                color: isSelected ? "#10b981" : (listInteriorClickMouse.containsMouse ? "#2563eb" : (cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(1, 1, 1, 0.85)))
+                                                border.color: isSelected ? "#6ee7b7" : (cadenceTracker.isDarkPhase ? "#475569" : Qt.rgba(0.3, 0.3, 0.3, 0.3))
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    text: isSelected ? "✓" : "+"
+                                                    color: isSelected ? "#ffffff" : cadenceTracker.textPrimaryColor
+                                                    font.pixelSize: 13
+                                                    font.bold: true
+                                                }
                                             }
                                         }
                                     }
@@ -2414,7 +2885,7 @@ Window {
                             anchors.leftMargin: 6
                             anchors.bottomMargin: 6
                             cardRadius: 14
-                            fillColor: "#141d26"
+                            fillColor: cadenceTracker.isDarkPhase ? "#141d26" : Qt.rgba(1, 1, 1, 0.85)
                             topRightRimColor: companionWindow.reEntryWave > 0.15 ? "#93c5fd" : cadenceTracker.topRightHighlightColor
                             midRimColor: companionWindow.reEntryWave > 0.15 ? "#60a5fa" : cadenceTracker.specularRimColor
                             rimWidth: companionWindow.reEntryWave > 0.15 ? 2.2 : 1.6
@@ -2435,7 +2906,7 @@ Window {
                                         Text {
                                             Layout.fillWidth: true
                                             text: "Conjoined Clinical Note (" + String(clinicalEngine.totalSelectedCount) + ")"
-                                            color: "#f8fafc"
+                                            color: cadenceTracker.textPrimaryColor
                                             font.pixelSize: 14
                                             font.bold: true
                                             elide: Text.ElideRight
@@ -2444,7 +2915,7 @@ Window {
                                         Text {
                                             Layout.fillWidth: true
                                             text: "Auto-assembled structured progress record"
-                                            color: "#94a3b8"
+                                            color: cadenceTracker.textSecondaryColor
                                             font.pixelSize: 11
                                             elide: Text.ElideRight
                                             maximumLineCount: 1
@@ -2455,12 +2926,12 @@ Window {
                                         Layout.preferredHeight: 32
                                         Layout.preferredWidth: 74
                                         cardRadius: 8
-                                        fillColor: companionWindow.savedBannerActive ? "#059669" : "#1e293b"
+                                        fillColor: companionWindow.savedBannerActive ? "#059669" : (cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(0.9, 0.93, 0.97, 0.9))
                                         shadowStrength: 0.5
                                         Text {
                                             anchors.centerIn: parent
                                             text: companionWindow.savedBannerActive ? "✓ Saved" : "Save .txt"
-                                            color: "#e2e8f0"
+                                            color: companionWindow.savedBannerActive ? "#ffffff" : cadenceTracker.textPrimaryColor
                                             font.pixelSize: 11
                                             font.bold: true
                                         }
@@ -2559,8 +3030,8 @@ Window {
                                                 height: 24
                                                 width: Math.min(220, chipText.implicitWidth + 34)
                                                 radius: 6
-                                                color: "#1e293b"
-                                                border.color: "#334155"
+                                                color: cadenceTracker.isDarkPhase ? "#1e293b" : Qt.rgba(1, 1, 1, 0.85)
+                                                border.color: cadenceTracker.isDarkPhase ? "#334155" : Qt.rgba(0.3, 0.3, 0.3, 0.2)
                                                 clip: true
 
                                                 RowLayout {
@@ -2573,7 +3044,7 @@ Window {
                                                         id: chipText
                                                         Layout.fillWidth: true
                                                         text: modelData.tag + ": " + modelData.title
-                                                        color: "#e2e8f0"
+                                                        color: cadenceTracker.textPrimaryColor
                                                         font.pixelSize: 10
                                                         elide: Text.ElideRight
                                                         maximumLineCount: 1
@@ -2603,7 +3074,7 @@ Window {
                                     Layout.fillWidth: true
                                     Text {
                                         text: "CLINICAL NARRATIVE"
-                                        color: "#94a3b8"
+                                        color: cadenceTracker.textSecondaryColor
                                         font.pixelSize: 10
                                         font.bold: true
                                     }
@@ -2640,10 +3111,10 @@ Window {
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
                                     radius: 10
-                                    color: "#0e151d"
+                                    color: cadenceTracker.isDarkPhase ? "#0e151d" : Qt.rgba(1, 1, 1, 0.80)
                                     border.color: companionWindow.reEntryWave > 0.1
                                                   ? "#38bdf8"
-                                                  : (narrativeEditor.cursorVisible ? cadenceTracker.specularRimColor : "#263240")
+                                                  : (narrativeEditor.cursorVisible ? cadenceTracker.specularRimColor : (cadenceTracker.isDarkPhase ? "#263240" : Qt.rgba(0.3, 0.3, 0.3, 0.25)))
                                     border.width: companionWindow.reEntryWave > 0.1 ? 2 : 1
                                     clip: true
 
@@ -2655,7 +3126,7 @@ Window {
                                         TextArea {
                                             id: narrativeEditor
                                             text: clinicalEngine.conjoinedNarrative
-                                            color: "#f1f5f9"
+                                            color: cadenceTracker.textPrimaryColor
                                             font.pixelSize: 12
                                             wrapMode: TextArea.Wrap
                                             selectByMouse: true
@@ -2675,7 +3146,7 @@ Window {
                                     Layout.fillWidth: true
                                     Text {
                                         text: String(clinicalEngine.wordCount) + " words • " + String(clinicalEngine.charCount) + " characters"
-                                        color: "#94a3b8"
+                                        color: cadenceTracker.textSecondaryColor
                                         font.pixelSize: 11
                                         elide: Text.ElideRight
                                     }
@@ -2687,6 +3158,234 @@ Window {
                                         elide: Text.ElideRight
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        id: cardEditorDialog
+        anchors.fill: parent
+        color: Qt.rgba(0, 0, 0, 0.65)
+        visible: false
+        z: 9999
+
+        property bool isDuplicateMode: false
+        property string targetCardId: ""
+        property bool isCurrentlyEdited: false
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: {}
+        }
+
+        DirectionalCard {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 40, 520)
+            height: Math.min(parent.height - 40, 480)
+            cardRadius: 14
+            fillColor: cadenceTracker.elevatedCardColor
+            shadowStrength: 1.0
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 18
+                spacing: 10
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: cardEditorDialog.isDuplicateMode ? "Duplicate & Customize Card" : "Edit Card (In-Place Fix)"
+                        color: cadenceTracker.textPrimaryColor
+                        font.pixelSize: 15
+                        font.bold: true
+                    }
+                    Item { Layout.fillWidth: true }
+                    Rectangle {
+                        width: 24
+                        height: 24
+                        radius: 12
+                        color: cadenceTracker.isDarkPhase ? "#1e293b" : "#e2e8f0"
+                        Text { anchors.centerIn: parent; text: "×"; color: cadenceTracker.textPrimaryColor; font.pixelSize: 14 }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: cardEditorDialog.visible = false
+                        }
+                    }
+                }
+
+                Text {
+                    text: cardEditorDialog.isDuplicateMode
+                        ? "Creates a personalized clone in your local PC database without modifying the original."
+                        : "Updates this card directly in your local PC database to correct typos or tailor wording."
+                    color: cadenceTracker.textSecondaryColor
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+
+                Text { text: "Title / Clinical Statement"; color: cadenceTracker.textSecondaryColor; font.pixelSize: 10; font.bold: true }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 32
+                    radius: 6
+                    color: cadenceTracker.isDarkPhase ? "#131b23" : Qt.rgba(1, 1, 1, 0.9)
+                    border.color: cadenceTracker.isDarkPhase ? "#2d3c4e" : Qt.rgba(0, 0, 0, 0.15)
+                    TextInput {
+                        id: editCardTitleInput
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: cadenceTracker.textPrimaryColor
+                        font.pixelSize: 12
+                        selectByMouse: true
+                    }
+                }
+
+                Text { text: "Description / EHR Narrative Body"; color: cadenceTracker.textSecondaryColor; font.pixelSize: 10; font.bold: true }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    radius: 6
+                    color: cadenceTracker.isDarkPhase ? "#131b23" : Qt.rgba(1, 1, 1, 0.9)
+                    border.color: cadenceTracker.isDarkPhase ? "#2d3c4e" : Qt.rgba(0, 0, 0, 0.15)
+                    clip: true
+                    ScrollView {
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        TextArea {
+                            id: editCardDescInput
+                            color: cadenceTracker.textPrimaryColor
+                            font.pixelSize: 11
+                            wrapMode: TextArea.Wrap
+                            selectByMouse: true
+                            background: null
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text { text: "Modality (e.g. CBT, DBT)"; color: cadenceTracker.textSecondaryColor; font.pixelSize: 10; font.bold: true }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            radius: 6
+                            color: cadenceTracker.isDarkPhase ? "#131b23" : Qt.rgba(1, 1, 1, 0.9)
+                            border.color: cadenceTracker.isDarkPhase ? "#2d3c4e" : Qt.rgba(0, 0, 0, 0.15)
+                            TextInput {
+                                id: editCardModalityInput
+                                anchors.fill: parent
+                                anchors.margins: 6
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: cadenceTracker.textPrimaryColor
+                                font.pixelSize: 11
+                                selectByMouse: true
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text { text: "Category"; color: cadenceTracker.textSecondaryColor; font.pixelSize: 10; font.bold: true }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            radius: 6
+                            color: cadenceTracker.isDarkPhase ? "#131b23" : Qt.rgba(1, 1, 1, 0.9)
+                            border.color: cadenceTracker.isDarkPhase ? "#2d3c4e" : Qt.rgba(0, 0, 0, 0.15)
+                            TextInput {
+                                id: editCardCategoryInput
+                                anchors.fill: parent
+                                anchors.margins: 6
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: cadenceTracker.textPrimaryColor
+                                font.pixelSize: 11
+                                selectByMouse: true
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+
+                    Rectangle {
+                        visible: !cardEditorDialog.isDuplicateMode && cardEditorDialog.isCurrentlyEdited
+                        Layout.preferredHeight: 32
+                        Layout.preferredWidth: 120
+                        radius: 8
+                        color: cadenceTracker.isDarkPhase ? "#374151" : "#e5e7eb"
+                        Text { anchors.centerIn: parent; text: "Revert to Default"; color: cadenceTracker.textPrimaryColor; font.pixelSize: 11 }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                clinicalEngine.deleteCard(cardEditorDialog.targetCardId)
+                                cardEditorDialog.visible = false
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Rectangle {
+                        Layout.preferredHeight: 32
+                        Layout.preferredWidth: 70
+                        radius: 8
+                        color: "transparent"
+                        border.color: cadenceTracker.textSecondaryColor
+                        Text { anchors.centerIn: parent; text: "Cancel"; color: cadenceTracker.textSecondaryColor; font.pixelSize: 11 }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: cardEditorDialog.visible = false
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.preferredHeight: 32
+                        Layout.preferredWidth: cardEditorDialog.isDuplicateMode ? 140 : 110
+                        radius: 8
+                        color: "#10b981"
+                        Text {
+                            anchors.centerIn: parent
+                            text: cardEditorDialog.isDuplicateMode ? "Save as Duplicate" : "Save Changes"
+                            color: "#022c22"
+                            font.bold: true
+                            font.pixelSize: 11
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (cardEditorDialog.isDuplicateMode) {
+                                    clinicalEngine.duplicateCard(
+                                        cardEditorDialog.targetCardId,
+                                        editCardTitleInput.text,
+                                        editCardDescInput.text,
+                                        editCardModalityInput.text,
+                                        editCardCategoryInput.text
+                                    )
+                                } else {
+                                    clinicalEngine.editCard(
+                                        cardEditorDialog.targetCardId,
+                                        editCardTitleInput.text,
+                                        editCardDescInput.text,
+                                        editCardModalityInput.text,
+                                        editCardCategoryInput.text
+                                    )
+                                }
+                                cardEditorDialog.visible = false
                             }
                         }
                     }

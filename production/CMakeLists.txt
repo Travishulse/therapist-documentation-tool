@@ -20,6 +20,8 @@ set(CORE_SOURCES
     src/core/SessionCadenceTracker.cpp
     src/core/UpdateChecker.h
     src/core/UpdateChecker.cpp
+    src/core/WindowCompositionController.h
+    src/core/WindowCompositionController.cpp
 )
 
 set(APP_RESOURCES "")
@@ -62,6 +64,13 @@ target_link_libraries(appTherapistDocumentationTool_Production PRIVATE
     Qt6::QuickControls2
 )
 
+if(WIN32)
+    target_link_libraries(appTherapistDocumentationTool_Production PRIVATE
+        dwmapi
+        dcomp
+    )
+endif()
+
 if(Qt6Quick3D_FOUND)
     target_link_libraries(appTherapistDocumentationTool_Production PRIVATE Qt6::Quick3D)
 endif()
@@ -100,5 +109,12 @@ target_link_libraries(tst_production_suite PRIVATE
     Qt6::QuickControls2
     Qt6::Test
 )
+
+if(WIN32)
+    target_link_libraries(tst_production_suite PRIVATE
+        dwmapi
+        dcomp
+    )
+endif()
 
 add_test(NAME ProductionSuiteTest COMMAND tst_production_suite)

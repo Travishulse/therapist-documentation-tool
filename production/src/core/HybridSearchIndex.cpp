@@ -6,18 +6,63 @@
 
 namespace ClinicalCore {
 
+static const QHash<QString, QStringList>& getClinicalSynonymRing() {
+    static const QHash<QString, QStringList> ring = {
+        {QStringLiteral("parent"), {QStringLiteral("caregiver"), QStringLiteral("guardian"), QStringLiteral("parenting"), QStringLiteral("mother"), QStringLiteral("father")}},
+        {QStringLiteral("parents"), {QStringLiteral("caregivers"), QStringLiteral("guardians"), QStringLiteral("parenting")}},
+        {QStringLiteral("parenting"), {QStringLiteral("caregiver"), QStringLiteral("guardian"), QStringLiteral("parent")}},
+        {QStringLiteral("caregiver"), {QStringLiteral("parent"), QStringLiteral("guardian"), QStringLiteral("caregiving")}},
+        {QStringLiteral("caregivers"), {QStringLiteral("parents"), QStringLiteral("guardians"), QStringLiteral("caregiver")}},
+        {QStringLiteral("caregiving"), {QStringLiteral("parent"), QStringLiteral("caregiver"), QStringLiteral("guardian")}},
+        {QStringLiteral("guardian"), {QStringLiteral("parent"), QStringLiteral("caregiver")}},
+        {QStringLiteral("guardians"), {QStringLiteral("parents"), QStringLiteral("caregivers")}},
+        {QStringLiteral("anxiety"), {QStringLiteral("worry"), QStringLiteral("panic"), QStringLiteral("nervousness"), QStringLiteral("anxious"), QStringLiteral("apprehension")}},
+        {QStringLiteral("anxious"), {QStringLiteral("anxiety"), QStringLiteral("worry"), QStringLiteral("panic"), QStringLiteral("nervous")}},
+        {QStringLiteral("worry"), {QStringLiteral("anxiety"), QStringLiteral("rumination"), QStringLiteral("anxious")}},
+        {QStringLiteral("panic"), {QStringLiteral("anxiety"), QStringLiteral("hyperarousal"), QStringLiteral("somatic")}},
+        {QStringLiteral("depression"), {QStringLiteral("depressed"), QStringLiteral("depressive"), QStringLiteral("hopelessness"), QStringLiteral("anhedonia")}},
+        {QStringLiteral("depressed"), {QStringLiteral("depression"), QStringLiteral("hopelessness"), QStringLiteral("sadness")}},
+        {QStringLiteral("trauma"), {QStringLiteral("ptsd"), QStringLiteral("flashback"), QStringLiteral("trigger"), QStringLiteral("traumatic")}},
+        {QStringLiteral("ptsd"), {QStringLiteral("trauma"), QStringLiteral("trigger"), QStringLiteral("flashback")}},
+        {QStringLiteral("couple"), {QStringLiteral("couples"), QStringLiteral("partner"), QStringLiteral("marital"), QStringLiteral("spouse"), QStringLiteral("relationship"), QStringLiteral("dyad")}},
+        {QStringLiteral("couples"), {QStringLiteral("couple"), QStringLiteral("partner"), QStringLiteral("marital"), QStringLiteral("spouse"), QStringLiteral("relationship")}},
+        {QStringLiteral("partner"), {QStringLiteral("couple"), QStringLiteral("couples"), QStringLiteral("marital"), QStringLiteral("spouse")}},
+        {QStringLiteral("marital"), {QStringLiteral("couples"), QStringLiteral("partner"), QStringLiteral("marriage"), QStringLiteral("spouse")}},
+        {QStringLiteral("spouse"), {QStringLiteral("partner"), QStringLiteral("couple"), QStringLiteral("marital")}},
+        {QStringLiteral("somatic"), {QStringLiteral("body"), QStringLiteral("autonomic"), QStringLiteral("grounding"), QStringLiteral("tension"), QStringLiteral("physiological")}},
+        {QStringLiteral("grounding"), {QStringLiteral("somatic"), QStringLiteral("anchoring"), QStringLiteral("mindful")}},
+        {QStringLiteral("substance"), {QStringLiteral("alcohol"), QStringLiteral("addiction"), QStringLiteral("relapse"), QStringLiteral("sober")}},
+        {QStringLiteral("addiction"), {QStringLiteral("substance"), QStringLiteral("alcohol"), QStringLiteral("relapse")}},
+        {QStringLiteral("boundary"), {QStringLiteral("boundaries"), QStringLiteral("limits"), QStringLiteral("assertiveness")}},
+        {QStringLiteral("boundaries"), {QStringLiteral("boundary"), QStringLiteral("limits"), QStringLiteral("assertive")}}
+    };
+    return ring;
+}
+
 QStringList HybridSearchIndex::tokenizeLexical(const QString& text) {
     QString lower = text.toLower();
+
+    const bool hasCareGiverSpace = lower.contains(QStringLiteral("care giver"));
+    const bool hasCareGiverHyphen = lower.contains(QStringLiteral("care-giver"));
+    const bool hasCaregiver = lower.contains(QStringLiteral("caregiver"));
+
     static const QRegularExpression nonAlphaNum(QStringLiteral("[^a-z0-9\\s\\-]"));
     static const QRegularExpression splitter(QStringLiteral("[\\s\\-]+"));
     lower.replace(nonAlphaNum, QStringLiteral(" "));
     const QStringList raw = lower.split(splitter, Qt::SkipEmptyParts);
     QStringList out;
-    out.reserve(raw.size());
+    out.reserve(raw.size() + 2);
     for (const QString& w : raw) {
         if (w.size() > 1) {
             out.append(w);
         }
+    }
+    if ((hasCareGiverSpace || hasCareGiverHyphen) && !out.contains(QStringLiteral("caregiver"))) {
+        out.append(QStringLiteral("caregiver"));
+    }
+    if (hasCaregiver) {
+        if (!out.contains(QStringLiteral("care"))) out.append(QStringLiteral("care"));
+        if (!out.contains(QStringLiteral("giver"))) out.append(QStringLiteral("giver"));
     }
     return out;
 }
@@ -126,15 +171,20 @@ void HybridSearchIndex::build(const std::vector<ClinicalRecord>& records) {
 
 std::vector<HybridSearchIndex::TermMatch> HybridSearchIndex::findMatchingTerms(const QString& prefix) const {
     std::vector<TermMatch> out;
+    QSet<QString> seen;
+
     if (m_invertedIndex.contains(prefix)) {
-        out.push_back(TermMatch{prefix, false});
+        out.push_back(TermMatch{prefix, false, false});
+        seen.insert(prefix);
     }
+
     if (prefix.size() >= 3) {
         int count = 0;
         for (auto it = m_invertedIndex.constBegin(); it != m_invertedIndex.constEnd(); ++it) {
             const QString& key = it.key();
-            if (key != prefix && key.startsWith(prefix)) {
-                out.push_back(TermMatch{key, true});
+            if (!seen.contains(key) && key.startsWith(prefix)) {
+                out.push_back(TermMatch{key, true, false});
+                seen.insert(key);
                 ++count;
                 if (count >= 8) {
                     break;
@@ -142,6 +192,18 @@ std::vector<HybridSearchIndex::TermMatch> HybridSearchIndex::findMatchingTerms(c
             }
         }
     }
+
+    const auto& ring = getClinicalSynonymRing();
+    const auto synIt = ring.constFind(prefix);
+    if (synIt != ring.constEnd()) {
+        for (const QString& syn : synIt.value()) {
+            if (!seen.contains(syn) && m_invertedIndex.contains(syn)) {
+                out.push_back(TermMatch{syn, false, true});
+                seen.insert(syn);
+            }
+        }
+    }
+
     return out;
 }
 
@@ -152,10 +214,50 @@ static bool matchesModalityFilter(const ClinicalRecord& rec, const QString& moda
     return rec.modality == modalityFilter || rec.shortModality == modalityFilter;
 }
 
+QString HybridSearchIndex::findPredictiveCompletion(const QString& prefix, const QString& modalityFilter) const {
+    const QString trimmed = prefix.trimmed().toLower();
+    if (trimmed.size() < 2 || !m_records || m_records->empty()) {
+        return QString();
+    }
+
+    for (const ClinicalRecord& rec : *m_records) {
+        if (!matchesModalityFilter(rec, modalityFilter)) {
+            continue;
+        }
+        const QString lowerTitle = rec.title.toLower();
+        if (lowerTitle.startsWith(trimmed) && lowerTitle.size() > trimmed.size()) {
+            return rec.title.left(std::min(lowerTitle.size(), trimmed.size() + 25));
+        }
+    }
+
+    for (const ClinicalRecord& rec : *m_records) {
+        if (!matchesModalityFilter(rec, modalityFilter)) {
+            continue;
+        }
+        const QString lowerTitle = rec.title.toLower();
+        const int idx = lowerTitle.indexOf(trimmed);
+        if (idx > 0 && lowerTitle.at(idx - 1) == QLatin1Char(' ')) {
+            const int endIdx = lowerTitle.indexOf(QLatin1Char(' '), idx + trimmed.size());
+            const int len = (endIdx > idx) ? (endIdx - idx) : (lowerTitle.size() - idx);
+            return rec.title.mid(idx, len);
+        }
+    }
+
+    for (auto it = m_invertedIndex.constBegin(); it != m_invertedIndex.constEnd(); ++it) {
+        const QString& term = it.key();
+        if (term.startsWith(trimmed) && term.size() > trimmed.size()) {
+            return term;
+        }
+    }
+
+    return QString();
+}
+
 std::vector<RankedMatch> HybridSearchIndex::searchLexical(
     const QString& query,
     const QString& modalityFilter,
-    int limit) const
+    int limit,
+    const UsageContext* usage) const
 {
     std::vector<RankedMatch> results;
     if (!m_records || m_records->empty()) {
@@ -164,12 +266,24 @@ std::vector<RankedMatch> HybridSearchIndex::searchLexical(
 
     const QStringList qTokens = tokenizeLexical(query);
     if (qTokens.isEmpty()) {
+        std::vector<const ClinicalRecord*> candidates;
         for (const ClinicalRecord& rec : *m_records) {
             if (matchesModalityFilter(rec, modalityFilter)) {
-                results.push_back(RankedMatch{&rec, 1.0, 1.0, 0.0, {}});
-                if (static_cast<int>(results.size()) >= limit) {
-                    break;
-                }
+                candidates.push_back(&rec);
+            }
+        }
+        if (usage && usage->cardUsage) {
+            std::sort(candidates.begin(), candidates.end(), [&](const ClinicalRecord* a, const ClinicalRecord* b) {
+                const int uA = usage->cardUsage->value(a->id, 0);
+                const int uB = usage->cardUsage->value(b->id, 0);
+                if (uA != uB) return uA > uB;
+                return false;
+            });
+        }
+        for (const ClinicalRecord* rec : candidates) {
+            results.push_back(RankedMatch{rec, 1.0, 1.0, 0.0, {}});
+            if (static_cast<int>(results.size()) >= limit) {
+                break;
             }
         }
         return results;
@@ -194,7 +308,7 @@ std::vector<RankedMatch> HybridSearchIndex::searchLexical(
             }
             const double docFreq = static_cast<double>(postingsIt->size());
             const double idf = std::log(1.0 + (totalDocs - docFreq + 0.5) / (docFreq + 0.5));
-            const double discount = tm.isPrefix ? 0.75 : 1.0;
+            const double discount = tm.isSynonym ? 0.85 : (tm.isPrefix ? 0.75 : 1.0);
 
             for (const Posting& post : *postingsIt) {
                 const ClinicalRecord& rec = (*m_records)[post.docIndex];
@@ -260,8 +374,10 @@ std::vector<RankedMatch> HybridSearchIndex::searchLexical(
 std::vector<RankedMatch> HybridSearchIndex::searchSemantic(
     const QString& query,
     const QString& modalityFilter,
-    int limit) const
+    int limit,
+    const UsageContext* usage) const
 {
+    Q_UNUSED(usage);
     std::vector<RankedMatch> results;
     if (!m_records || m_records->empty()) {
         return results;
@@ -448,7 +564,8 @@ std::vector<RankedMatch> HybridSearchIndex::search(
     const QString& modalityFilter,
     const QString& mode,
     int limit,
-    ModalityHint* outHint) const
+    ModalityHint* outHint,
+    const UsageContext* usage) const
 {
     const ModalityHint hint = classifyModality(query);
     if (outHint) {
@@ -459,18 +576,18 @@ std::vector<RankedMatch> HybridSearchIndex::search(
         if (outHint) {
             *outHint = ModalityHint{};
         }
-        return searchLexical(QString(), modalityFilter, limit);
+        return searchLexical(QString(), modalityFilter, limit, usage);
     }
 
     if (mode == QLatin1String("lexical")) {
-        return searchLexical(query, modalityFilter, limit);
+        return searchLexical(query, modalityFilter, limit, usage);
     }
     if (mode == QLatin1String("semantic")) {
-        return searchSemantic(query, modalityFilter, limit);
+        return searchSemantic(query, modalityFilter, limit, usage);
     }
 
-    const auto lexResults = searchLexical(query, modalityFilter, limit * 2);
-    const auto semResults = searchSemantic(query, modalityFilter, limit * 2);
+    const auto lexResults = searchLexical(query, modalityFilter, limit * 2, usage);
+    const auto semResults = searchSemantic(query, modalityFilter, limit * 2, usage);
 
     struct RrfEntry {
         const ClinicalRecord* record = nullptr;
@@ -519,6 +636,25 @@ std::vector<RankedMatch> HybridSearchIndex::search(
                 || it->record->modality == hint.modalityName) {
                 it->rrfScore *= (1.0 + hint.confidence * 0.5);
             }
+        }
+    }
+
+    if (usage) {
+        for (auto it = fused.begin(); it != fused.end(); ++it) {
+            double boost = 1.0;
+            if (usage->cardUsage) {
+                const int cardUses = usage->cardUsage->value(it->record->id, 0);
+                if (cardUses > 0) {
+                    boost += 0.35 * std::log1p(static_cast<double>(cardUses));
+                }
+            }
+            if (usage->modalityUsage && !it->record->modality.isEmpty()) {
+                const int modUses = usage->modalityUsage->value(it->record->modality, 0);
+                if (modUses > 0) {
+                    boost += 0.20 * std::log1p(static_cast<double>(modUses));
+                }
+            }
+            it->rrfScore *= boost;
         }
     }
 
